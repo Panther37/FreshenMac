@@ -768,20 +768,33 @@ class TestRunCMD(unittest.TestCase):
         self.assertEqual(cmd.std_all, '')
 
     def test_taskpolicy_prepends_clamp(self):
-        """Verifies taskpolicy prepends taskpolicy -c <policy> to command arguments."""
-        with patch('freshenmac.util.subprocess.run') as mock_sub:
+        """Verifies taskpolicy prepends taskpolicy -c <policy> at execution while keeping cmd_args clean."""
+        with patch('freshenmac.util.subprocess.run') as mock_sub, patch(
+            'freshenmac.util.os.geteuid',
+            return_value=501,
+        ):
             mock_sub.return_value.returncode = 0
             mock_sub.return_value.stdout = 'ok'
             mock_sub.return_value.stderr = ''
 
-            # Valid QoS policies
+            # Valid QoS policies wrap executed command while keeping cmd_args unmutated
             for clamp in ('utility', 'background', 'maintenance'):
                 cmd = RunCMD(['dummy', 'cmd'], taskpolicy=clamp)
-                self.assertEqual(cmd.cmd_args[:3], ['taskpolicy', '-c', clamp])
+                self.assertEqual(cmd.cmd_args, ['dummy', 'cmd'])
+                self.assertEqual(mock_sub.call_args[0][0], ['taskpolicy', '-c', clamp, 'dummy', 'cmd'])
+
+            # Combined with need_root=True, taskpolicy wraps sudo so sudoers sees the target command
+            cmd_sudo = RunCMD(['dummy', 'cmd'], need_root=True, taskpolicy='utility')
+            self.assertEqual(cmd_sudo.cmd_args, ['dummy', 'cmd'])
+            self.assertEqual(
+                mock_sub.call_args[0][0],
+                ['taskpolicy', '-c', 'utility', 'sudo', '-n', 'dummy', 'cmd'],
+            )
 
             # None or unsupported policy does not prepend
             cmd_none = RunCMD(['dummy', 'cmd'], taskpolicy=None)
             self.assertEqual(cmd_none.cmd_args, ['dummy', 'cmd'])
+            self.assertEqual(mock_sub.call_args[0][0], ['dummy', 'cmd'])
 
     def test_taskpolicy_real_execution(self):
         """Verifies real execution with taskpolicy='utility' succeeds."""

@@ -11,7 +11,7 @@ APP_INFO: dict[str, str] = {
     'Description': 'Updates macOS operating system, App store, and homebrew',
     'Email':       'matt@panther37.com',
     'Name':        'FreshenMac',
-    'Version':     '2.2.0',
+    'Version':     '2.2.1',
 }
 
 # Debug & Execution Limits
@@ -30,7 +30,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Module build number
-FILE_BUILD = 20261115
+FILE_BUILD = 20261129
 
 # Idle Thresholds (seconds)
 IDLE_THRESHOLD: dict[str, int] = {

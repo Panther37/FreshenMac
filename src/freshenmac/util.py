@@ -23,7 +23,7 @@ from typing import Any, ClassVar, IO, Literal
 
 from freshenmac import config
 
-FILE_BUILD = 20261118
+FILE_BUILD = 20261129
 PATTERN: dict[str, re.Pattern[str]] = {
     'Word': re.compile(r"\w+"),
 }
@@ -412,6 +412,7 @@ class RunCMD:
         self.spinner = spinner
         self.stderr = ''
         self.stdout = ''
+        self.taskpolicy_cmd = []
         self.timeout = timeout
         self.to_input = to_input
         if self.debug:
@@ -419,7 +420,7 @@ class RunCMD:
         if taskpolicy is not None:
             clamp = taskpolicy.strip().lower()
             if clamp in ('maintenance', 'background', 'utility'):
-                self.cmd_args = self._prepend(['taskpolicy', '-c', clamp])
+                self.taskpolicy_cmd = ['taskpolicy', '-c', clamp]
 
         self.run()
         if not self.permissions_checked:
@@ -596,6 +597,10 @@ class RunCMD:
         if self.need_root and os.geteuid() != 0:
             prefix = ['sudo'] if self.interactive else ['sudo', '-n']
             run_cmd_args = self._prepend(prefix, run_cmd_args)
+
+        if self.taskpolicy_cmd:
+            run_cmd_args = self._prepend(self.taskpolicy_cmd, run_cmd_args)
+
         if self.environ:
             popen_env = {**os.environ, **self.environ}
             if self.debug > 1:
