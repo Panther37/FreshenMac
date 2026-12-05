@@ -174,6 +174,7 @@ class TestAppStore(unittest.TestCase):
             if 'outdated' in cmd:
                 return make_cmd(stdout=outdated_out)
             if 'upgrade' in cmd:
+                self.assertTrue(kwargs.get('need_root'))
                 self.assertEqual(kwargs.get('taskpolicy'), 'utility')
                 upgraded_ids.append(cmd[2])
                 return make_cmd(stdout="Upgraded 634148309 Logic Pro")

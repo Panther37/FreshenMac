@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Please wrap at 120 characters.
 
+## [2.2.1] - 2026-12-04
+
+### Fixed
+- Fixed unattended App Store (`mas upgrade`) failures exiting with `sudo: a terminal is required` by passing
+  `need_root=True` in `AppStore.update()` (`src/freshenmac/mas.py`) and ordering `RunCMD` (`src/freshenmac/util.py`)
+  so `taskpolicy` wraps `sudo -n` rather than blocking `/etc/sudoers.d/freshenmac` matching, with updated coverage in
+  `test/test_mas.py` and `test/test_run_cmd.py`.
+
 ## [2.2.0] - 2026-11-18
 
 ### Added
@@ -61,7 +69,7 @@ Please wrap at 120 characters.
   that all packages are up to date when `brew outdated` encounters execution or JSON decode errors.
 - Fixed LaunchAgent `EX_CONFIG` (`78`) failures caused by missing `/Library/Logs/com.panther37.FreshenMac.*.log` files
   by checking `logs_need_install` during `LaunchAgent.check_and_install()` (skipping privilege escalation on
-  unattended runs when legacy log files are already writable, with unit tests in `test/test_plist.py`; resolves
+  unattended runs when legacy log files are already writable, with unit tests in `test/test_plist.py`; [#30], resolves
   [#29]).
 
 ## [2.1.1] - 2026-11-10
@@ -318,7 +326,8 @@ Please wrap at 120 characters.
 ### Added
 - Initial release.
 
-[Unreleased]: https://github.com/Panther37/FreshenMac/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/Panther37/FreshenMac/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/Panther37/FreshenMac/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Panther37/FreshenMac/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Panther37/FreshenMac/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Panther37/FreshenMac/compare/v2.0.0...v2.1.0
@@ -332,6 +341,7 @@ Please wrap at 120 characters.
 [1.1.1]: https://github.com/Panther37/FreshenMac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Panther37/FreshenMac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Panther37/FreshenMac/releases/tag/v1.0.0
+[#30]: https://github.com/Panther37/FreshenMac/pull/30
 [#29]: https://github.com/Panther37/FreshenMac/issues/29
 [#28]: https://github.com/Panther37/FreshenMac/pull/28
 [#27]: https://github.com/Panther37/FreshenMac/issues/27

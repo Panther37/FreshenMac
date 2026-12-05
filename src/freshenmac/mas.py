@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import boot, config, plist, util
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261115
+FILE_BUILD = 20261129
 PATTERN: dict[str, re.Pattern[str]] = {
     'Mas Size':   re.compile(r"Size\s+.*?([0-9,]+(?:\.[0-9]+)?)\s*(GB|MB|KB)", re.IGNORECASE),
     'Mas Update': re.compile(r"^\s*(?P<id>\d+)\s+(?P<name>.+?)\s+(?P<vers>\([^)]+\))"),
@@ -238,6 +238,7 @@ class AppStore:
             try:
                 mas_upgrade = util.RunCMD(
                     [str(self.mas_path), 'upgrade', app_id],
+                    need_root=True,
                     **self.cmd_options({'timeout': app_timeout}),
                 )
                 if not mas_upgrade:
