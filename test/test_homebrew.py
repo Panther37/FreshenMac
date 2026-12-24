@@ -136,6 +136,12 @@ class TestHomeBrew(unittest.TestCase):
         ):
             self.assertEqual(brew_default.calculate_cask_timeout('vlc'), 500)
 
+        # Caps assumed server throughput at 25.0 MB/s (200 Mbps) even on 1 Gbps connections
+        brew_fast = HomeBrew(is_arm=True, download_speed_mbps=1000.0)
+        with patch.object(brew_fast, 'get_cask_size_mb', return_value=100.0):
+            # 100 / 25.0 * 1.25 = 5.0s + 300s = 305s
+            self.assertEqual(brew_fast.calculate_cask_timeout('vlc'), 305)
+
     def test_cmd_options(self):
         """Verifies cmd_options compiles execution dictionary with custom timeout and debug settings."""
         # Arrange

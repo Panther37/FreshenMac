@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import boot, config, plist, util
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261129
+FILE_BUILD = 20261222
 PATTERN: dict[str, re.Pattern[str]] = {
     'Mas Size':   re.compile(r"Size\s+.*?([0-9,]+(?:\.[0-9]+)?)\s*(GB|MB|KB)", re.IGNORECASE),
     'Mas Update': re.compile(r"^\s*(?P<id>\d+)\s+(?P<name>.+?)\s+(?P<vers>\([^)]+\))"),
@@ -54,7 +54,7 @@ class AppStore:
             speed_mbps = float(prefs.get('download-speed') or config.DEFAULTS['Download Speed Mbps'])
 
         buffer = config.DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, speed_mbps / 8.0)
+        rate_mb_per_sec = max(0.1, min(config.DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
 
         size_mb = self.get_app_size_mb(app_id)
         if size_mb == 0.0:

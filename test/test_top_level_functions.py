@@ -6,6 +6,7 @@ from unittest.mock import ANY, call, patch
 from freshenmac.config import APP_INFO
 from freshenmac.main import (
     actions,
+    build_unattended_args,
     main,
     yield_arguments,
     yield_rules,
@@ -45,8 +46,30 @@ class TestTopLevelFunctions(unittest.TestCase):
             self.assertTrue(actions(argparse.Namespace(action='Uninstall', debug_vars={'debug': 0, 'debug_limit': 0})))
             mock_uninstall.assert_called_once()
 
+        # Spinner / Wave
+        with patch('freshenmac.main.spinner_test', return_value=True) as mock_spinner:
+            self.assertTrue(actions(argparse.Namespace(action='Spinner')))
+            self.assertTrue(actions(argparse.Namespace(action='Wave')))
+            self.assertEqual(mock_spinner.call_count, 2)
+
         # Unknown action
         self.assertFalse(actions(argparse.Namespace(action='NonExistent', dry_run=True)))
+
+    def test_build_unattended_args(self):
+        """Verifies build_unattended_args forwards compatible runtime flags and excludes scheduling flags."""
+        opts = yield_rules(
+            yield_arguments(['--unattended', '5', '--dry-run', '-vv', '-l', '200', '-r', 'skip', '-i', 'Slack', '-z']),
+        )
+        self.assertEqual(
+            build_unattended_args(opts),
+            ['-vv', '--debug-limit', '200', '--reboot', 'SKIP', '--dry-run', '--ignore-mas', 'Slack', '--standalone'],
+        )
+
+        trace_opts = yield_rules(yield_arguments(['-u', '0', '--trace', '-r', 'force']))
+        self.assertEqual(
+            build_unattended_args(trace_opts),
+            ['--trace', '--reboot', 'FORCE'],
+        )
 
     def test_main_action(self):
         """Verifies main delegates directly to actions() when --action is provided."""
@@ -228,7 +251,7 @@ class TestTopLevelFunctions(unittest.TestCase):
         ), patch(
             'freshenmac.computer.MacOS',
         ) as mock_mac_cls, patch(
-            'sys.argv', ['freshenmac.py', '--spinner'],
+            'sys.argv', ['freshenmac.py', '--action', 'Spinner'],
         ):
             mock_wave = mock_wave_cls.return_value
             mock_wave.__enter__.return_value = mock_wave
@@ -253,11 +276,51 @@ class TestTopLevelFunctions(unittest.TestCase):
             )
             mock_mac_cls.assert_not_called()
 
+    def test_main_unattended(self):
+        """Verifies --unattended schedules StartupRun immediately (0/bare) or delayed without prompting."""
+        with patch(
+            'freshenmac.plist.StartupRun',
+        ) as mock_startup_cls, patch(
+            'freshenmac.util.TortimerCreds.prompt',
+        ) as mock_prompt:
+            mock_startup = mock_startup_cls.return_value
+            mock_startup.schedule.return_value = True
+
+            # Immediate (flag-only -u -> delay=0)
+            self.assertTrue(main(['-u', '--dry-run']))
+            mock_startup_cls.assert_called_once_with(
+                {'debug': 0, 'debug_limit': 0},
+                ANY,
+                delay=0,
+                dry_run=True,
+                extra_args=['--dry-run'],
+            )
+            mock_startup.schedule.assert_called_once()
+            mock_prompt.assert_not_called()
+
+            # Delayed (--unattended 5)
+            mock_startup_cls.reset_mock()
+            mock_startup.schedule.reset_mock()
+            self.assertTrue(main(['--unattended', '5']))
+            mock_startup_cls.assert_called_once_with(
+                {'debug': 0, 'debug_limit': 0},
+                ANY,
+                delay=5,
+                dry_run=False,
+                extra_args=[],
+            )
+            mock_startup.schedule.assert_called_once()
+
+            # Negative delay rejected cleanly
+            mock_startup_cls.reset_mock()
+            self.assertFalse(main(['--unattended', '-1']))
+            mock_startup_cls.assert_not_called()
+
     def test_main_with_some_options_list(self):
         """Verifies main accepts explicit list of argument strings via some_options."""
         # Arrange & Act
         with patch('freshenmac.main.spinner_test', return_value=True) as mock_spinner:
-            res = main(some_options=['--spinner'])
+            res = main(some_options=['--action', 'Spinner'])
 
             # Assert
             self.assertTrue(res)
@@ -267,7 +330,7 @@ class TestTopLevelFunctions(unittest.TestCase):
         """Verifies main accepts pre-parsed argparse.Namespace via some_options."""
         # Arrange & Act
         with patch('freshenmac.main.spinner_test', return_value=True) as mock_spinner:
-            res = main(some_options=argparse.Namespace(spinner=True))
+            res = main(some_options=argparse.Namespace(action='Spinner'))
 
             # Assert
             self.assertTrue(res)
@@ -303,6 +366,14 @@ class TestTopLevelFunctions(unittest.TestCase):
             opts = yield_arguments()
             self.assertEqual(opts.action, 'Uninstall')
 
+        with patch('sys.argv', ['freshenmac.py', '-a', 'spinner']):
+            opts = yield_arguments()
+            self.assertEqual(opts.action, 'Spinner')
+
+        with patch('sys.argv', ['freshenmac.py', '--action', 'wave']):
+            opts = yield_arguments()
+            self.assertEqual(opts.action, 'Wave')
+
     def test_yield_arguments_default(self):
         """Verifies yield_arguments and yield_rules parse default options."""
         with patch('sys.argv', ['freshenmac.py']):
@@ -310,8 +381,8 @@ class TestTopLevelFunctions(unittest.TestCase):
             self.assertIsNone(opts.action)
             self.assertEqual(opts.debug_vars, {'debug': 0, 'debug_limit': 0})
             self.assertEqual(opts.reboot, 0)
-            self.assertFalse(opts.spinner)
             self.assertFalse(opts.standalone)
+            self.assertIsNone(opts.unattended)
 
     def test_yield_arguments_flags(self):
         """Verifies yield_arguments and yield_rules parse short option flags (-r, -v, -z)."""
@@ -386,18 +457,23 @@ class TestTopLevelFunctions(unittest.TestCase):
             opts = yield_arguments()
             self.assertEqual(opts.schedule, '30 7 * * 2')
 
-    def test_yield_arguments_spinner(self):
-        """Verifies yield_arguments parses --spinner flag."""
-        with patch('sys.argv', ['freshenmac.py', '--spinner']):
-            opts = yield_arguments()
-            self.assertTrue(opts.spinner)
-
     def test_yield_arguments_trace(self):
         """Verifies yield_arguments and yield_rules parse --trace setting debug=9 and debug_limit=-1."""
         with patch('sys.argv', ['freshenmac.py', '--trace']):
             opts = yield_rules(yield_arguments())
             self.assertTrue(opts.trace)
             self.assertEqual(opts.debug_vars, {'debug': 9, 'debug_limit': -1})
+
+    def test_yield_arguments_unattended(self):
+        """Verifies yield_arguments parses -u and --unattended with optional minute delay."""
+        with patch('sys.argv', ['freshenmac.py']):
+            self.assertIsNone(yield_arguments().unattended)
+
+        with patch('sys.argv', ['freshenmac.py', '-u']):
+            self.assertEqual(yield_arguments().unattended, 0)
+
+        with patch('sys.argv', ['freshenmac.py', '--unattended', '5']):
+            self.assertEqual(yield_arguments().unattended, 5)
 
     def test_yield_arguments_version(self):
         """Verifies yield_arguments parses --version flag and prints version."""

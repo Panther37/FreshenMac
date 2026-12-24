@@ -1,5 +1,6 @@
 import plistlib
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -746,6 +747,15 @@ class TestStartupRun(unittest.TestCase):
         startup = StartupRun(dry_run=True)
         self.assertIsInstance(startup.log, Logger)
 
+    def test_extra_args_appended(self):
+        """Verifies extra_args are appended to StartupRun LaunchAgent ProgramArguments."""
+        startup = StartupRun(dry_run=True, extra_args=['--dry-run', '--trace'])
+        plist_data = plistlib.loads(startup.agent.build_plist_data())
+        self.assertEqual(
+            plist_data['ProgramArguments'][-2:],
+            ['--dry-run', '--trace'],
+        )
+
     def test_init_with_custom_paths(self):
         """Verifies StartupRun accepts custom directories and plist paths."""
         custom_agents = Path('/tmp/custom_agents')
@@ -767,6 +777,11 @@ class TestStartupRun(unittest.TestCase):
         startup = StartupRun(dry_run=True, logger=mock_logger)
         self.assertIs(startup.log, mock_logger)
         self.assertIs(startup.agent.log, mock_logger)
+
+    def test_negative_delay_raises(self):
+        """Verifies negative delay values are rejected by StartupRun."""
+        with self.assertRaises(ValueError):
+            StartupRun(delay=-1, dry_run=True)
 
     def test_properties_delegation(self):
         """Verifies setting property wrappers updates underlying LaunchAgent instance."""
@@ -825,6 +840,20 @@ class TestStartupRun(unittest.TestCase):
             # Test remove
             self.assertTrue(agent.agent.remove_script())
             self.assertNotIn(agent.target_plist, stored)
+
+    def test_schedule_delayed(self):
+        """Verifies positive delay computes StartCalendarInterval across midnight and disables RunAtLoad."""
+        with patch('freshenmac.plist.datetime') as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 12, 9, 23, 58, 0)
+            startup = StartupRun(delay=5, dry_run=True)
+
+        self.assertFalse(startup.agent.run_at_load)
+        plist_data = plistlib.loads(startup.agent.build_plist_data())
+        self.assertNotIn('RunAtLoad', plist_data)
+        self.assertEqual(
+            plist_data['StartCalendarInterval'],
+            {'Minute': 3, 'Hour': 0, 'Day': 10, 'Month': 12},
+        )
 
     def test_schedule_dry_run(self):
         """Verifies schedule returns True without creating files in dry run."""

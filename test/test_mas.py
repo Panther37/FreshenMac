@@ -51,6 +51,12 @@ class TestAppStore(unittest.TestCase):
         ):
             self.assertEqual(app_store_default.calculate_timeout('1474276998'), 688)
 
+        # Caps assumed server throughput at 25.0 MB/s (200 Mbps) even on 1 Gbps connections
+        app_store_fast = AppStore(dry_run=True, download_speed_mbps=1000.0)
+        with patch.object(app_store_fast, 'get_app_size_mb', return_value=194.0):
+            # 194 / 25.0 * 1.25 = 9.7s + 300s = 309s
+            self.assertEqual(app_store_fast.calculate_timeout('1474276998'), 309)
+
     def test_get_app_size_mb_gb_and_kb(self):
         """Verifies get_app_size_mb correctly parses MB, GB, and KB size strings from mas info."""
         app_store = AppStore(dry_run=False)

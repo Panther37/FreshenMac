@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,7 +17,8 @@ from freshenmac.config import APP_INFO, IDLE_THRESHOLD
 if TYPE_CHECKING:
     from freshenmac.computer import MacOS
 
-FILE_BUILD = 20261110
+DELAY_REBOOT_SECONDS = 5 * 60
+FILE_BUILD = 20261221
 
 
 @dataclass
@@ -36,10 +38,11 @@ class Reboot:
 
     Flow:
     - Runs within a caffeinate context to prevent system sleep while waiting.
-    - Chimes audio alert and displays uptime with 'Restart Now' vs 'Snooze'.
+    - Chimes audio alert and displays uptime with 'Snooze', 'Restart in 5 Min', and 'Restart Now'.
+    - If 'Restart in 5 Min': waits DELAY_REBOOT_SECONDS (5 minutes) inside caffeinate, then runs the 'Now' flow.
     - If 'Restart Now':
-        1. Graceful restart attempt (auto-saves open files, uses fdesetup authrestart if FileVault active);
-           checks after 2 minutes.
+        1. Graceful restart attempt (honors TALLogoutSavesState, primes FileVault authrestart with -delayminutes -1,
+           and invokes softwareupdate --install --restart or System Events restart); checks after 2 minutes.
         2. If still up, prompts to 'Reboot Now (Force)' or 'Try Again Gracefully' (loops up to 10 times).
         3. After 10 attempts, notifies user of forced reboot in 2 minutes and triggers force reboot.
     - If 'Snooze':
@@ -79,6 +82,50 @@ class Reboot:
         self.logger.component = 'Reboot'
         self.reboot = getattr(self.computer, 'reboot', RebootState())
 
+    def _can_restart_with_filevault(self, has_os_update: bool = False) -> bool:
+        """
+        Checks whether FileVault-enabled systems have a supported authenticated restart path
+        before modifying or closing any open applications.
+        """
+        if not self.computer.filevault_enabled:
+            return True
+
+        if self.computer.supports_authrestart:
+            if self.computer.user_password:
+                return True
+
+            self.log('FileVault is active, but no password is available for authrestart.')
+            self.log(
+                'FileVault is active and authrestart credentials unavailable.  '
+                'Leaving computer ON to avoid unauthenticated pre-boot timeout and shutdown.',
+            )
+            return False
+
+        if has_os_update and self.computer.arm_installed and self.computer.user_password:
+            return True
+
+        self.log(
+            'FileVault is active and authrestart credentials unavailable.  '
+            'Leaving computer ON to avoid unauthenticated pre-boot timeout and shutdown.',
+        )
+        return False
+
+    def _clear_tal_relaunch_apps(self) -> None:
+        """Clears TALAppsToRelaunchAtLogin so bypassed loginwindow logouts do not restore stale apps."""
+        if self.dry_run:
+            self.log('[Dry-run] Would clear TALAppsToRelaunchAtLogin')
+            return
+
+        cmd = ['defaults', '-currentHost', 'write', 'com.apple.loginwindow', 'TALAppsToRelaunchAtLogin', '-array']
+        if os.geteuid() == 0 and self.computer.console_user:
+            cmd = [
+                'su',
+                self.computer.console_user,
+                '-c',
+                'defaults -currentHost write com.apple.loginwindow TALAppsToRelaunchAtLogin -array',
+            ]
+        util.RunCMD(cmd, **self.debug_vars)
+
     def _get_pending_updates(self) -> list[str]:
         """Collects deduplicated pending and staged updates for the reboot prompt dialog."""
 
@@ -90,6 +137,82 @@ class Reboot:
             pending_items.update(i for i in self.reboot.suggested if 'Uptime' not in i)
         return sorted(pending_items)
 
+    def _prepare_apps_for_restart(self, *, quit_apps: bool, reopen_apps: bool) -> None:
+        """
+        Prepares GUI applications for restart according to macOS's TALLogoutSavesState preference.
+        - reopen_apps=True: saves open documents without closing windows or quitting apps.
+        - reopen_apps=False: closes documents with saving yes; when quit_apps=True, also gracefully
+          quits non-protected GUI apps (excluding Finder and the host terminal/ancestor processes).
+        """
+        action = 'save every document' if reopen_apps else 'close every document saving yes'
+        save_script = [
+            'tell application "System Events"',
+            '    set appList to (name of every process whose background only is false and name is not "Finder")',
+            'end tell',
+            'repeat with appName in appList',
+            '    try',
+            f'        tell application appName to {action}',
+            '    end try',
+            'end repeat',
+        ]
+        util.RunAppleScript(save_script, timeout=30, **self.debug_vars)
+
+        if quit_apps and not reopen_apps:
+            protected_names, protected_pids = self._protected_app_info()
+            escaped_names = [x.replace('\\', '\\\\').replace('"', '\\"') for x in sorted(protected_names)]
+            name_list = ', '.join(f'"{x}"' for x in escaped_names)
+            pid_list = ', '.join(str(x) for x in sorted(protected_pids))
+            quit_script = [
+                'tell application "System Events"',
+                '    set procList to (every process whose background only is false)',
+                'end tell',
+                'repeat with proc in procList',
+                '    try',
+                '        tell application "System Events"',
+                '            set appName to name of proc',
+                '            set appPid to unix id of proc',
+                '        end tell',
+                f'        if appName is not in {{{name_list}}} and appPid is not in {{{pid_list}}} then',
+                '            tell application appName to quit saving yes',
+                '        end if',
+                '    end try',
+                'end repeat',
+            ]
+            util.RunAppleScript(quit_script, timeout=60, **self.debug_vars)
+
+    def _protected_app_info(self) -> tuple[set[str], set[int]]:
+        """
+        Returns GUI process names and ancestor Unix PIDs that must not be quit before restarting
+        so FreshenMac does not terminate its own host terminal/IDE prematurely.
+        """
+        protected_names = {'Finder'}
+        term_map = {
+            'Apple_Terminal': 'Terminal',
+            'iTerm.app':      'iTerm2',
+            'vscode':         'Code',
+        }
+        if term_program := os.environ.get('TERM_PROGRAM', '').strip():
+            mapped = term_map.get(term_program)
+            if mapped:
+                protected_names.add(mapped)
+            else:
+                protected_names.add(term_program.removesuffix('.app'))
+
+        protected_pids: set[int] = set()
+        ps_cmd = util.RunCMD(['ps', '-axo', 'pid=,ppid='], **self.debug_vars)
+        if ps_cmd:
+            parents: dict[int, int] = {}
+            for i in ps_cmd:
+                parts = i.split()
+                if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                    parents[int(parts[0])] = int(parts[1])
+            pid = os.getpid()
+            while pid > 1 and pid not in protected_pids:
+                protected_pids.add(pid)
+                pid = parents.get(pid, 0)
+
+        return protected_names, protected_pids
+
     def _sleep(self, seconds: int | float) -> None:
         """Helper to sleep, respecting dry_run for testing."""
         if self.dry_run:
@@ -98,10 +221,11 @@ class Reboot:
         else:
             time.sleep(seconds)
 
-    def attempt_authrestart(self, delay_minutes: int = 1) -> bool:
+    def attempt_authrestart(self, delay_minutes: int = -1) -> bool:
         """
         Attempts "fdesetup authrestart" if FileVault is active and supported.
-        Allows the Mac to reboot past the FileVault screen directly into macOS to apply updates.
+        Defaults to delay_minutes=-1 so fdesetup stashes the FileVault key and returns
+        immediately without spawning shutdown itself.
         """
         if not (self.computer.filevault_enabled and self.computer.supports_authrestart):
             return False
@@ -132,7 +256,7 @@ class Reboot:
             a_cmd.append('-verbose')
         authrestart_cmd = util.RunCMD(
             a_cmd,
-            timeout=delay_minutes * 60 + 240,
+            timeout=max(delay_minutes, 1) * 60 + 240,
             to_input=plist_data,
             need_root=True,
             **self.debug_vars,
@@ -242,23 +366,24 @@ class Reboot:
 
     def graceful_restart(self) -> bool:
         """
-        Attempts a standard graceful restart via System Events, first auto-saving documents.
+        Attempts a graceful restart, honoring TALLogoutSavesState and FileVault authrestart.
         :return: Should the script continue with restart
         """
         if self.dry_run:
             self.log('[Dry-run] Would auto-save open documents and attempt authrestart / System Events restart')
             return True
 
-        # 1. Check for staged macOS update
-        if pending_os := getattr(self.computer, 'pending_os_update', ''):
-            self.log(f"Initiating installation of staged macOS update '{pending_os}' with system restart...")
-            if self.computer.filevault_enabled:
-                self.attempt_authrestart(delay_minutes=5)
-            self.computer.softwareupdate.install_label(pending_os, force_restart_now=True)
-            return True
+        pending_os = getattr(self.computer, 'pending_os_update', '')
+        # 1. Pre-check FileVault restart capability before touching any open apps
+        if not self._can_restart_with_filevault(has_os_update=bool(pending_os)):
+            return False
 
-        # 2. Check FileVault authrestart first
-        if self.computer.filevault_enabled:
+        # 2. Save (and, when TALLogoutSavesState is 0 for OS updates, gracefully quit) open apps
+        reopen_apps = self.reopen_apps_on_login()
+        self._prepare_apps_for_restart(quit_apps=bool(pending_os), reopen_apps=reopen_apps)
+
+        # 3. Prime FileVault authrestart right before restarting without spawning shutdown
+        if self.computer.filevault_enabled and self.computer.supports_authrestart:
             if not self.attempt_authrestart():
                 self.log(
                     'FileVault is active and authrestart credentials unavailable.  '
@@ -266,25 +391,49 @@ class Reboot:
                 )
                 return False
 
-        # 3. Tell scriptable apps to cleanly save existing open documents
-        save_script = [
-            'tell application "System Events"',
-            '    set appList to (name of every process whose background only is false and name is not "Finder")',
-            'end tell',
-            'repeat with appName in appList',
-            '    try',
-            '        tell application appName to close every document saving yes',
-            '    end try',
-            'end repeat',
-        ]
-        util.RunAppleScript(save_script, timeout=30, **self.debug_vars)
-        return bool(util.RunAppleScript('tell application "System Events" to restart', **self.debug_vars))
+        # 4. Clear stale TAL crash-recovery list when user opted out of reopening apps
+        if not reopen_apps:
+            self._clear_tal_relaunch_apps()
+
+        # 5. Execute restart via softwareupdate (if OS update staged) or System Events
+        if pending_os:
+            self.log(f"Initiating installation of staged macOS update '{pending_os}' with system restart...")
+            install_cmd = self.computer.softwareupdate.install_label(pending_os, force_restart_now=True)
+            output = install_cmd.std_all
+            if 'Failed to authenticate' in output or 'failed to authorize' in output.lower():
+                self.log(
+                    f"Authentication failed while installing macOS update '{pending_os}'.  "
+                    'Prompting for manual installation via System Settings.',
+                )
+                self.computer.softwareupdate.notify_manual(pending_os)
+                return False
+
+            if not install_cmd:
+                self.log(
+                    f"[Warning] 'softwareupdate --install {pending_os} --restart' exited with code "
+                    f"{install_cmd.returncode}.",
+                )
+            return True
+
+        return bool(
+            util.RunAppleScript(
+                'tell application "System Events" to restart with state saving preference',
+                **self.debug_vars,
+            ),
+        )
 
     @contextmanager
     def keep_awake(self) -> Iterator:
-        """Spawns caffeinate via RunCMD to prevent sleep while reboot workflow runs."""
+        """Spawns caffeinate via RunCMD and ignores SIGHUP while reboot workflow runs."""
         pid = os.getpid()
         started = False
+        prev_sighup = None
+        try:
+            prev_sighup = signal.getsignal(signal.SIGHUP)
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        except ValueError:
+            pass  # signal.signal can only be invoked from the main thread
+
         if not self.dry_run and shutil.which('caffeinate'):
             a_cmd = [f"caffeinate -dim -w {pid} >/dev/null 2>&1 &"]
             caffeinate_cmd = util.RunCMD(a_cmd, cwd=Path('/'), need_shell=True, **self.debug_vars)
@@ -297,6 +446,12 @@ class Reboot:
             yield
 
         finally:
+            if prev_sighup is not None:
+                try:
+                    signal.signal(signal.SIGHUP, prev_sighup)
+                except ValueError:
+                    pass  # signal.signal can only be invoked from the main thread
+
             if started:
                 if util.RunCMD(['pkill', '-f', f"caffeinate.*-w {pid}"], **self.debug_vars):
                     self.log("Terminated caffeinate sleep inhibitor via RunCMD.")
@@ -361,11 +516,12 @@ class Reboot:
 
     def prompt_initial(self) -> str:
         """
-        Displays initial prompt showing uptime with 'Restart Now' and 'Snooze' (defaulting to 'Snooze').
+        Displays initial prompt showing uptime with 'Snooze', 'Restart in 5 Min', and 'Restart Now'
+        (defaulting to 'Snooze').
         If all users are already idle for >= IDLE_THRESHOLD['Seconds'], automatically returns 'now'.
         Otherwise, displays dialog with 'giving up after' set to remaining idle seconds.
         If the dialog times out without user action, automatically defaults to 'snooze'.
-        Returns 'now' or 'snooze'.
+        Returns 'now', 'delay', or 'snooze'.
         """
 
         def run_snooze() -> str:
@@ -414,7 +570,7 @@ class Reboot:
 
         dialog_cmd = util.RunAppleScript.dialog(
             dialog,
-            buttons=('Snooze', 'Restart Now'),
+            buttons=('Snooze', 'Restart in 5 Min', 'Restart Now'),
             default_button='Snooze',
             giving_up_after=remaining_until_idle,
             icon='caution',
@@ -423,6 +579,10 @@ class Reboot:
         if 'button returned:Restart Now' in dialog_cmd:
             self.log("User clicked 'Restart Now'.")
             return 'now'
+
+        if 'button returned:Restart in 5 Min' in dialog_cmd:
+            self.log("User clicked 'Restart in 5 Min'.")
+            return 'delay'
 
         if 'button returned:Snooze' in dialog_cmd:
             self.log("User clicked 'Snooze'.")
@@ -508,13 +668,35 @@ class Reboot:
         """Calculates remaining seconds until IDLE_THRESHOLD['Seconds'], capped at min_seconds."""
         return max(min_seconds, IDLE_THRESHOLD['Seconds'] - self.computer.all_user_idle_time)
 
-    def run_now_flow(self) -> None:
+    def reopen_apps_on_login(self) -> bool:
+        """
+        Reads macOS's 'Reopen windows when logging back in' setting (TALLogoutSavesState).
+        Returns True when enabled or unset (matching macOS default), False when explicitly disabled.
+        """
+        if self.dry_run:
+            return True
+
+        domain = 'com.apple.loginwindow'
+        if os.geteuid() == 0 and self.computer.console_user:
+            domain = f"/Users/{self.computer.console_user}/Library/Preferences/com.apple.loginwindow"
+        pref_cmd = util.RunCMD(['defaults', 'read', domain, 'TALLogoutSavesState'], **self.debug_vars)
+        if not pref_cmd:
+            return True
+
+        return pref_cmd.strip().lower() not in ('0', 'false', 'no')
+
+    def run_now_flow(self, delay_seconds: int = 0) -> None:
         """
         Executes the 'Now' restart flow:
+        0. Optionally wait delay_seconds (e.g., for 'Restart in 5 Min').
         1. Start graceful restart and check after IDLE_THRESHOLD['Reboot Wait'] seconds.
         2. If still up, ask to reboot now or try again gracefully (up to 10 times).
         3. After 10 attempts, notify user of forced reboot in IDLE_THRESHOLD['Reboot Wait'] seconds and force reboot.
         """
+        if delay_seconds > 0:
+            self.log(f"Waiting {delay_seconds // 60} min before restarting...")
+            self._sleep(delay_seconds)
+
         for attempt in range(self.max_now_attempts):
             self.log(f"Starting graceful restart (attempt {attempt + 1}/{self.max_now_attempts})...")
             if not self.graceful_restart():
@@ -580,6 +762,10 @@ class Reboot:
                 self.run_now_flow()
                 return
 
+            if choice == 'delay':
+                self.run_now_flow(delay_seconds=DELAY_REBOOT_SECONDS)
+                return
+
     def start_reboot(self, why_reboot: RebootState | None = None) -> None:
         """Entry point for the reboot workflow.  Wrapped with caffeinate to prevent sleep."""
         print_why = ''
@@ -596,6 +782,8 @@ class Reboot:
             choice = self.prompt_initial()
             if choice == 'now':
                 self.run_now_flow()
+            elif choice == 'delay':
+                self.run_now_flow(delay_seconds=DELAY_REBOOT_SECONDS)
             else:
                 self.run_snooze_flow()
 

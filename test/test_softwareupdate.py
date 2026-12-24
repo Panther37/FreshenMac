@@ -61,6 +61,15 @@ class TestSoftwareUpdate(unittest.TestCase):
                 timeout=1800,
             )
 
+    def test_calculate_timeout_caps_rate_at_max_mbps(self):
+        """Verifies calculate_timeout caps assumed throughput at Download Speed Max Mbps (200 Mbps / 25 MB/s)."""
+        fixture_path = Path(__file__).resolve().parent / 'fixtures/softwareupdate/__list/20261103-0742/stdout.txt'
+        content = fixture_path.read_text(encoding='utf-8')
+        swu = SoftwareUpdate(download_speed_mbps=1000.0)
+        swu.softwareupdate_list = make_cmd(stdout=content)
+        # 1041.740234375 MB capped at 25.0 MB/s with 25% buffer: 52.087s + 1800s = 1852s
+        self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.2-24H232'), 1852)
+
     def test_calculate_timeout_dynamic(self):
         """Verifies calculate_timeout scales timeout based on size, buffer, and speed."""
         fixture_path = Path(__file__).resolve().parent / 'fixtures/softwareupdate/__list/20261103-0742/stdout.txt'
@@ -70,8 +79,8 @@ class TestSoftwareUpdate(unittest.TestCase):
         # Size: 1066742KiB = 1041.740234375 MB
         # Rate: 100.0 / 8.0 = 12.5 MB/s
         # Time: (1041.740234375 / 12.5) * 1.25 = 104.1740234375 s
-        # Total: 300 + 104 = 404 s
-        self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.2-24H232'), 404)
+        # macOS Total: 1800 (OS Base Overhead) + 104 = 1904 s
+        self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.2-24H232'), 1904)
 
     def test_calculate_timeout_fallback_to_defaults(self):
         """Verifies calculate_timeout falls back to default preferences when download_speed_mbps is 0."""
@@ -82,8 +91,13 @@ class TestSoftwareUpdate(unittest.TestCase):
         with patch('freshenmac.plist.load_preferences', return_value={}):
             # Default speed: 5.0 Mbps -> Rate: 0.625 MB/s
             # Time: (1041.740234375 / 0.625) * 1.25 = 2083.48046875 s
-            # Total: 300 + 2083 = 2383 s
-            self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.2-24H232'), 2383)
+            # macOS Total: 1800 (OS Base Overhead) + 2083 = 3883 s
+            self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.2-24H232'), 3883)
+
+    def test_calculate_timeout_macos_unknown_size_floors_at_os_overhead(self):
+        """Verifies unknown-size macOS updates floor at max(self.timeout, OS Base Overhead)."""
+        swu = SoftwareUpdate(download_speed_mbps=100.0, timeout=600)
+        self.assertEqual(swu.calculate_timeout('macOS Sequoia 15.8.5-24H350'), 1800)
 
     def test_calculate_timeout_unknown_size_returns_default_timeout(self):
         """Verifies calculate_timeout returns default timeout when update size cannot be determined."""
@@ -302,6 +316,54 @@ class TestSoftwareUpdate(unittest.TestCase):
             self.assertIn('macOS Sequoia 15.8.1-24H32', self.swu.summary['downloaded'])
             self.assertEqual(str(self.swu.os_ver['Downloaded']), '15.8.1')
 
+    def test_update_macos_download_failure_logged(self):
+        """Verifies non-zero exit during macOS download logs error and marks update available."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('15.8.3')
+        self.swu.softwareupdate_list = make_cmd(
+            stdout="* Label: macOS Sequoia 15.8.5-24H350\n\tTitle: macOS Sequoia 15.8.5, Version: 15.8.5\n",
+        )
+        with patch('freshenmac.softwareupdate.util.RunCMD') as mock_cmd, patch.object(
+            self.swu.log, 'print_store',
+        ) as mock_log:
+            mock_cmd.return_value = make_cmd(stdout='', stderr='Network error', errno=1)
+            self.swu._update_macos('macOS Sequoia 15.8.5-24H350')
+
+        self.assertFalse(self.swu.updates_performed)
+        self.assertNotIn('Downloaded', self.swu.os_ver)
+        self.assertEqual(self.swu.summary['downloaded'], [])
+        self.assertEqual(self.swu.summary['available'], ['macOS Sequoia 15.8.5-24H350'])
+        self.assertEqual(self.reboot.required, [])
+        self.assertTrue(
+            any('Failed to download' in call.args[0] and 'Network error' in call.args[0] for call in mock_log.call_args_list),
+        )
+
+    def test_update_macos_timeout_logged_and_not_marked_downloaded(self):
+        """Verifies timed-out macOS download logs timeout and ignores partial 'Downloading' output."""
+        from freshenmac.util import RETURNCODE
+
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('15.8.3')
+        self.swu.softwareupdate_list = make_cmd(
+            stdout="* Label: macOS Sequoia 15.8.5-24H350\n\tTitle: macOS Sequoia 15.8.5, Version: 15.8.5\n",
+        )
+        with patch('freshenmac.softwareupdate.util.RunCMD') as mock_cmd, patch.object(
+            self.swu.log, 'print_store',
+        ) as mock_log:
+            mock_cmd.return_value = make_cmd(
+                stdout='Downloading macOS Sequoia 15.8.5\n',
+                stderr='Command timed out after 1800s',
+                errno=RETURNCODE['Timeout'],
+            )
+            self.swu._update_macos('macOS Sequoia 15.8.5-24H350')
+
+        self.assertFalse(self.swu.updates_performed)
+        self.assertNotIn('Downloaded', self.swu.os_ver)
+        self.assertEqual(self.swu.summary['downloaded'], [])
+        self.assertEqual(self.swu.summary['available'], ['macOS Sequoia 15.8.5-24H350'])
+        self.assertEqual(self.reboot.required, [])
+        self.assertTrue(any('Timed out downloading' in call.args[0] for call in mock_log.call_args_list))
+
     def test_update_macos_uses_calculated_timeout(self):
         """Verifies _update_macos passes calculated dynamic timeout to RunCMD."""
         swu = SoftwareUpdate(download_speed_mbps=100.0, dry_run=False)
@@ -318,7 +380,7 @@ class TestSoftwareUpdate(unittest.TestCase):
                 debug_limit=0,
                 spinner=False,
                 taskpolicy=None,
-                timeout=404,
+                timeout=1904,
             )
 
     def test_update_os_failed_to_authenticate_notifies(self):

@@ -14,7 +14,7 @@ from typing import Any
 from freshenmac import computer, plist, util
 from freshenmac.config import APP_INFO, DEFAULTS
 
-FILE_BUILD = 20261110
+FILE_BUILD = 20261223
 REBOOT_STR = {
     'Default': ['DEFAULT'],
     'Force':   ['FORCE', 'YES'],
@@ -38,6 +38,36 @@ def actions(some_options: argparse.Namespace, logger: Any | None = None) -> bool
         component='Main',
     )
     return False
+
+
+def build_unattended_args(some_options: argparse.Namespace) -> list[str]:
+    """Collects non-scheduling runtime CLI flags to forward to the unattended LaunchAgent."""
+    args: list[str] = []
+    debug_vars = getattr(some_options, 'debug_vars', {})
+    debug = debug_vars.get('debug', 0)
+    debug_limit = debug_vars.get('debug_limit', 0)
+    if debug >= 9 and debug_limit == -1:
+        args.append('--trace')
+    elif debug > 0:
+        args.append(f"-{'v' * debug}")
+        if debug_limit:
+            args.extend(['--debug-limit', str(debug_limit)])
+
+    if getattr(some_options, 'reboot', 0) > 0:
+        args.extend(['--reboot', 'FORCE'])
+    elif getattr(some_options, 'reboot', 0) < 0:
+        args.extend(['--reboot', 'SKIP'])
+
+    if getattr(some_options, 'dry_run', False):
+        args.append('--dry-run')
+
+    if ignore_mas := getattr(some_options, 'ignore_mas', []):
+        args.extend(['--ignore-mas', *sorted(ignore_mas)])
+
+    if getattr(some_options, 'standalone', False):
+        args.append('--standalone')
+
+    return args
 
 
 def main(some_options: argparse.Namespace | list[str] | dict[str, Any] | None = None) -> bool:
@@ -68,14 +98,14 @@ def main(some_options: argparse.Namespace | list[str] | dict[str, Any] | None = 
 
         return plist.SavePreferences({'schedule': options.schedule}, debug_vars=options.debug_vars).save()
 
+    if options.unattended is not None:
+        return setup_unattended(options, logger)
+
     save_pref = getattr(options, 'save_pref', None)
     if save_pref is None:
         save_pref = getattr(options, 'save_prefs', None)
     if save_pref is not None:
         return plist.SavePreferences(save_pref, debug_vars=options.debug_vars).save()
-
-    if getattr(options, 'spinner', False):
-        return spinner_test()
 
     credentials = util.TortimerCreds.prompt()
 
@@ -128,6 +158,39 @@ def perform_updates(
     return True
 
 
+def setup_unattended(some_options: argparse.Namespace, logger: Any | None = None) -> bool:
+    """Schedules a one-shot unattended LaunchAgent run immediately (0) or after N minutes."""
+    logger = logger or util.Logger(dry_run=some_options.dry_run)
+    if some_options.unattended < 0:
+        logger.print_store(
+            f"[Error] --unattended delay must be 0 or greater (got {some_options.unattended}).",
+            component='Main',
+        )
+        return False
+
+    extra_args = build_unattended_args(some_options)
+    startup = plist.StartupRun(
+        some_options.debug_vars,
+        logger,
+        delay=some_options.unattended,
+        dry_run=some_options.dry_run,
+        extra_args=extra_args,
+    )
+    if not startup.schedule():
+        return False
+
+    if some_options.unattended <= 0:
+        logger.print_store('Scheduled immediate one-time unattended LaunchAgent run.', component='Main')
+    else:
+        logger.print_store(
+            "Scheduled one-time unattended LaunchAgent run in "
+            f"{util.qty_string(some_options.unattended, 'minute')}.",
+            component='Main',
+        )
+
+    return True
+
+
 def spinner_test() -> bool:
     try:
         with util.Wave('Testing spinner wave animation'):
@@ -177,12 +240,8 @@ def yield_arguments(some_args: list[str] | None = None) -> argparse.Namespace:
             'Like -vv but truncates character output.  Only `-vv` or `--debug-limit` is needed.  '
             'Use a negative number for no character limit.'
         ),
+        metavar='LIMIT',
         type=int,
-    )
-    out_group.add_argument(
-        '--spinner',
-        action='store_true',
-        help='Display the spinner animation indefinitely for visual inspection (Ctrl-C to stop)',
     )
     out_group.add_argument(
         '--trace',
@@ -240,6 +299,14 @@ def yield_arguments(some_args: list[str] | None = None) -> argparse.Namespace:
     )
     cli_group.add_argument(
         '-z', '--standalone', action='store_true', help='Run once without installing anything or setting up a schedule',
+    )
+    cli_group.add_argument(
+        '-u', '--unattended',
+        const=0,
+        help='Run once like LaunchAgent schedule, with a delay',
+        metavar='MINUTES',
+        nargs='?',
+        type=int,
     )
     cli_group.add_argument('--version', action='version', version=f"{APP_INFO['Name']} {APP_INFO['Version']}")
     return parser.parse_args(some_args)

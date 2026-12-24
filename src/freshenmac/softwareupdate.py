@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import config, plist, util
 from freshenmac.boot import RebootState
 
-FILE_BUILD = 20261103
+FILE_BUILD = 20261222
 
 PATTERN: dict[str, re.Pattern[str]] = {
     'Downloaded Ver':   re.compile(r"Download\w*:? +(?:macOS (?:[A-Za-z]+ ){0,3})?(?P<ver>\d+(?:[.-]\w+)+)(?![%\w.-])"),
@@ -90,6 +90,23 @@ class SoftwareUpdate:
             dl_cmd_args,
             **self.cmd_options(update_options={'spinner': False, 'taskpolicy': None, 'timeout': timeout}),
         )
+        auth_failed = 'Failed to authenticate' in os_dl.std_all
+        if not auth_failed and not os_dl:
+            if os_dl.returncode == util.RETURNCODE['Timeout']:
+                self.log.print_store(
+                    f"[Error] Timed out downloading '{a_label}' after {timeout}s.",
+                    comp,
+                )
+            else:
+                detail = os_dl.error or os_dl.std_all or 'unknown error'
+                self.log.print_store(
+                    f"[Error] Failed to download '{a_label}' (code {os_dl.returncode}): {detail}",
+                    comp,
+                )
+            if a_label not in self.summary['available'] and a_label not in self.summary['downloaded']:
+                self.summary['available'].append(a_label)
+            return
+
         match = PATTERN['Downloaded Ver'].search(os_dl.std_all)
         ver_str = match.group('ver') if match else ''
         if not ver_str and (os_dl or '100.00%' in os_dl.std_all or 'Downloaded' in os_dl.std_all):
@@ -105,7 +122,7 @@ class SoftwareUpdate:
             self.summary['downloaded'].append(a_label)
             self.os_ver['Label'] = a_label
 
-        if 'Failed to authenticate' in os_dl.std_all:
+        if auth_failed:
             self.summary['available'].append(a_label)
             self.notify_manual(a_label)
         else:
@@ -145,7 +162,9 @@ class SoftwareUpdate:
     def calculate_timeout(self, a_label: str) -> int:
         """
         Calculates dynamic timeout in seconds scaled by update size and configured download speed.
-        Base overhead (300s) + (size_mb / (speed_mbps / 8.0)) * (1.0 + buffer).
+        Uses OS Base Overhead (1800s) and floors at self.timeout for macOS updates, and Base Overhead (300s)
+        for other software updates, capping throughput at config.DEFAULTS['Download Speed Max Mbps']:
+        base_overhead + (size_mb / max(0.1, min(max_mbps, speed_mbps) / 8.0)) * (1.0 + buffer).
         """
         speed_mbps = self.download_speed_mbps
         if not speed_mbps:
@@ -153,15 +172,17 @@ class SoftwareUpdate:
             speed_mbps = float(prefs.get('download-speed') or config.DEFAULTS['Download Speed Mbps'])
 
         buffer = config.DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, speed_mbps / 8.0)
+        rate_mb_per_sec = max(0.1, min(config.DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
+        is_macos = a_label.lower().startswith('macos')
+        base_overhead = config.TIMEOUT['Software Update']['OS Base Overhead' if is_macos else 'Base Overhead']
 
         size_mb = self.get_update_size_mb(a_label)
         if size_mb == 0.0:
-            return self.timeout
+            return max(self.timeout, base_overhead) if is_macos else self.timeout
 
         buffered_download_sec = (size_mb / rate_mb_per_sec) * (1.0 + buffer)
-        base_overhead = config.TIMEOUT['Software Update']['Base Overhead']
-        return int(base_overhead + buffered_download_sec)
+        calculated = int(base_overhead + buffered_download_sec)
+        return max(self.timeout, calculated) if is_macos else calculated
 
     @staticmethod
     def check_staged_reboot() -> int:

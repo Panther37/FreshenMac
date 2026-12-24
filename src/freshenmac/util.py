@@ -23,7 +23,7 @@ from typing import Any, ClassVar, IO, Literal
 
 from freshenmac import config
 
-FILE_BUILD = 20261129
+FILE_BUILD = 20261223
 PATTERN: dict[str, re.Pattern[str]] = {
     'Word': re.compile(r"\w+"),
 }
@@ -1060,6 +1060,20 @@ def is_interactive(stream: IO | None = sys.stdin) -> bool:
 
 def parse_version(version: Any) -> Version:
     return Version.parse(version)
+
+
+def qty_string(quantity: int, unit: str, singular: str = '', plural: str = '', plural_suffix: str = 's') -> str:
+    if not any([singular, plural]):
+        return f"{quantity} {unit}{plural_suffix if quantity != 1 else ''}"
+
+    if quantity == 1:
+        return f"1 {singular or unit}"
+
+    elif plural:
+        return f"{quantity} {plural}"
+
+    else:
+        return f"{quantity} {unit}{plural_suffix}"
 
 
 def str_join(
