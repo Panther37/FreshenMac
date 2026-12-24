@@ -11,18 +11,19 @@ APP_INFO: dict[str, str] = {
     'Description': 'Updates macOS operating system, App store, and homebrew',
     'Email':       'matt@panther37.com',
     'Name':        'FreshenMac',
-    'Version':     '2.2.1',
+    'Version':     '2.3.0',
 }
 
 # Debug & Execution Limits
 DEFAULTS: dict[str, Any] = {
-    'Arrow':                 '═▷',
-    'Debug Limit':           10000,
-    'Download Speed Buffer': 0.25,  # 25% safety buffer on calculated download times
-    'Download Speed Mbps':   5.0,  # Default: 5 Mbps (Slow DSL / Rural / Hotspot)
-    'no-mas':                ['408981381', 'iPhoto'],  # Skip these App Store Updates
-    'plist':                 f"com.panther37.{APP_INFO['Name']}",
-    'schedule':              {  # noqa: P37-SORT_CRON
+    'Arrow':                   '═▷',
+    'Debug Limit':             10000,
+    'Download Speed Buffer':   0.25,  # 25% safety buffer on calculated download times
+    'Download Speed Max Mbps': 200.0,  # Cap assumed server throughput at 200 Mbps (25 MB/s)
+    'Download Speed Mbps':     5.0,  # Default: 5 Mbps (Slow DSL / Rural / Hotspot)
+    'no-mas':                  ['408981381', 'iPhoto'],  # Skip these App Store Updates
+    'plist':                   f"com.panther37.{APP_INFO['Name']}",
+    'schedule':                {  # noqa: P37-SORT_CRON
         'Minute':  0,
         'Hour':    2,
         'Weekday': 0,
@@ -30,7 +31,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Module build number
-FILE_BUILD = 20261129
+FILE_BUILD = 20261222
 
 # Idle Thresholds (seconds)
 IDLE_THRESHOLD: dict[str, int] = {
@@ -76,7 +77,9 @@ TIMEOUT: dict[str, dict[str, int]] = {
         'Formula':       1800,  # (30 minutes) Timeout for standard pre-compiled bottle upgrades
     },
     'Software Update': {
-        'Base Overhead': 300,  # (5 minutes) Baseline buffer for catalog check, authentication, and package verification
-        'Default':       1800,  # (30 minutes) Fallback timeout when download size cannot be retrieved
+        'Base Overhead':    300,
+        # (5 minutes) Baseline buffer for catalog check, authentication, and package verification
+        'Default':          1800,  # (30 minutes) Fallback timeout when download size cannot be retrieved
+        'OS Base Overhead': 1800,  # (30 minutes) Baseline buffer for macOS download preparation and staging
     },
 }

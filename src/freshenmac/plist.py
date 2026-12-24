@@ -8,6 +8,7 @@ import pwd
 import shutil
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import cached_property
 from os import W_OK, access, getuid
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any, ClassVar
 
 from freshenmac import config, util
 
-FILE_BUILD = 20261118
+FILE_BUILD = 20261209
 
 
 @dataclass
@@ -169,13 +170,14 @@ class LaunchAgent(util.PrivilegedCMD):
 
     def __init__(
         self,
+        debug_vars: dict[str, int] | None = None,
+        logger: Any | None = None,
         label: str = config.DEFAULTS['plist'],
         *,
-        debug_vars: dict[str, int] | None = None,
         dry_run: bool = False,
+        extra_args: list[str] | None = None,
         launch_agents_dir: Path = Path('/Library/LaunchAgents'),
         log_dir: Path = Path('/Library/Logs'),
-        logger: Any | None = None,
         run_at_load: bool = False,
         target_script: Path | None = None,
     ) -> None:
@@ -183,6 +185,7 @@ class LaunchAgent(util.PrivilegedCMD):
         self._target_script: Path | None = target_script
         self.debug_vars = debug_vars or {'debug': 0, 'debug_limit': 0}
         self.dry_run = dry_run
+        self.extra_args = list(extra_args or [])
         self.label = label
         self.launch_agents_dir = launch_agents_dir
         self.log = logger or util.Logger(dry_run=self.dry_run)
@@ -337,7 +340,7 @@ class LaunchAgent(util.PrivilegedCMD):
             },
             'Label':                  self.label,
             'LimitLoadToSessionType': session_types,
-            'ProgramArguments':       [self.python_bin, str(self.target_script)],
+            'ProgramArguments':       [self.python_bin, str(self.target_script), *self.extra_args],
             'StandardErrorPath':      str(stderr_log),
             'StandardOutPath':        str(stdout_log),
         }
@@ -753,28 +756,45 @@ class StartupRun:
 
     def __init__(
         self,
-        *,
         debug_vars: dict[str, int] | None = None,
+        logger: Any | None = None,
+        *,
+        delay: int = 0,
         dry_run: bool = False,
+        extra_args: list[str] | None = None,
         label: str = f"{config.DEFAULTS['plist']}_runonce",
         launch_agents_dir: Path | None = None,
         log_dir: Path | None = None,
-        logger: Any | None = None,
         target_plist: Path | None = None,
     ) -> None:
+        if delay < 0:
+            raise ValueError(f"StartupRun delay must be non-negative (got {delay})")
+
         self.debug_vars = debug_vars or {'debug': 0, 'debug_limit': 0}
+        self.delay = delay
         self.dry_run = dry_run
         self.label = label
         self.log = logger or util.Logger(dry_run=self.dry_run)
         self.agent = LaunchAgent(
-            label=self.label,
             debug_vars=self.debug_vars,
+            label=self.label,
+            logger=self.log,
             dry_run=self.dry_run,
+            extra_args=extra_args,
             launch_agents_dir=launch_agents_dir or (Path.home() / 'Library/LaunchAgents'),
             log_dir=log_dir or (Path.home() / 'Library/Logs'),
-            logger=self.log,
-            run_at_load=True,
+            run_at_load=(self.delay == 0),
         )
+        if self.delay > 0:
+            target_time = datetime.now() + timedelta(minutes=self.delay)
+            self.agent.schedule = CronSchedule.parse(
+                {
+                    'Minute': target_time.minute,
+                    'Hour':   target_time.hour,
+                    'Day':    target_time.day,
+                    'Month':  target_time.month,
+                },
+            )
         if target_plist is not None:
             self.agent.target_plist = target_plist
 

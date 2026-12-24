@@ -16,7 +16,7 @@ from freshenmac.config import APP_INFO, DEFAULTS, TIMEOUT
 from freshenmac.util import Logger, RunCMD, Version, parse_version
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261118
+FILE_BUILD = 20261222
 NEW_INSTALL = 'New Install'
 PATTERN: dict[str, re.Pattern[str]] = {
     'Content Length': re.compile(r"content-length:\s*(?P<length>\d+)", re.IGNORECASE),
@@ -912,7 +912,7 @@ class HomeBrew:
             speed_mbps = float(prefs.get('download-speed') or DEFAULTS['Download Speed Mbps'])
 
         buffer = DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, speed_mbps / 8.0)
+        rate_mb_per_sec = max(0.1, min(DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
 
         size_mb = self.get_cask_size_mb(cask_token)
         if size_mb == 0.0:

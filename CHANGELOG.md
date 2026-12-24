@@ -6,13 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Please wrap at 120 characters.
 
+## [2.3.0] - 2026-12-23
+
+### Added
+- Added a `Restart in 5 Min` button (`DELAY_REBOOT_SECONDS = 300`) to `Reboot.prompt_initial()` in
+  `src/freshenmac/boot.py`, waiting 5 minutes inside `keep_awake()` before invoking `run_now_flow()` from both
+  `start_reboot()` and `run_snooze_flow()`.
+- Added `Reboot.reopen_apps_on_login()`, `_prepare_apps_for_restart()`, `_protected_app_info()`,
+  `_clear_tal_relaunch_apps()`, and `_can_restart_with_filevault()` in `src/freshenmac/boot.py` to honor macOS's
+  `TALLogoutSavesState` preference without mutating it (saving without closing when enabled; closing, gracefully
+  quitting non-protected GUI apps on staged OS updates, and clearing `TALAppsToRelaunchAtLogin` when disabled).
+- Added `-u` / `--unattended [MINUTES]` CLI option (`setup_unattended()` and `build_unattended_args()` in
+  `src/freshenmac/main.py`, `StartupRun` `delay` and `extra_args` support in `src/freshenmac/plist.py`, and
+  `util.qty_string()` in `src/freshenmac/util.py`) to schedule an immediate or delayed one-shot unattended
+  `LaunchAgent` run forwarding compatible runtime flags.
+
+### Removed
+- Removed standalone `--spinner` CLI flag from `src/freshenmac/main.py` in favor of `--action Spinner` and
+  `--action Wave`.
+
+### Fixed
+- Fixed `Reboot.attempt_authrestart()` in `src/freshenmac/boot.py` defaulting to `-delayminutes -1` (with a 300s timeout
+  for negative delays) so `fdesetup authrestart` stashes the FileVault unlock key and returns immediately instead of
+  blocking and spawning `/sbin/shutdown` before `softwareupdate --install --restart` or `System Events` restart can run
+  (resolves [#33]).
+- Fixed `Reboot.graceful_restart()` to pre-check FileVault restart capability by platform (`supports_authrestart` on
+  Intel/T2, `arm_installed` with `user_password` on Apple Silicon) before touching open apps, prime `authrestart` right
+  before rebooting, invoke `notify_manual()` on `install_label()` auth failures, and pass
+  `with state saving preference` to `System Events` `restart`.
+- Capped assumed server throughput at `200.0 Mbps` (`25.0 MB/s`) via `DEFAULTS['Download Speed Max Mbps']` in
+  `src/freshenmac/config.py` across `HomeBrew.calculate_cask_timeout()`, `AppStore.calculate_timeout()`, and
+  `SoftwareUpdate.calculate_timeout()`.
+- Fixed `SoftwareUpdate._update_macos()` in `src/freshenmac/softwareupdate.py` to handle download timeouts and
+  non-zero exits (logging the error, leaving `updates_performed` false and `reboot.required` untouched, and
+  recording the update under `summary['available']` instead of falsely reporting macOS as up to date).
+- Fixed `SoftwareUpdate.calculate_timeout()` in `src/freshenmac/softwareupdate.py` to use a 30-minute
+  `OS Base Overhead` (`1800s` in `src/freshenmac/config.py`, floored at `self.timeout`) for `macOS` updates so
+  `softwareupdate -d` preparation and staging are no longer killed prematurely at high download speeds.
+- Protected active reboot workflows from terminal-close `SIGHUP` termination inside `Reboot.keep_awake()` (restoring
+  the prior signal handler on exit) and excluded Finder, ancestor PIDs, and `TERM_PROGRAM` from graceful app quits.
+
 ## [2.2.1] - 2026-12-04
 
 ### Fixed
 - Fixed unattended App Store (`mas upgrade`) failures exiting with `sudo: a terminal is required` by passing
   `need_root=True` in `AppStore.update()` (`src/freshenmac/mas.py`) and ordering `RunCMD` (`src/freshenmac/util.py`)
   so `taskpolicy` wraps `sudo -n` rather than blocking `/etc/sudoers.d/freshenmac` matching, with updated coverage in
-  `test/test_mas.py` and `test/test_run_cmd.py`.
+  `test/test_mas.py` and `test/test_run_cmd.py` ([#32], resolves [#31]).
 
 ## [2.2.0] - 2026-11-18
 
@@ -326,7 +366,7 @@ Please wrap at 120 characters.
 ### Added
 - Initial release.
 
-[Unreleased]: https://github.com/Panther37/FreshenMac/compare/v2.2.1...HEAD
+[2.3.0]: https://github.com/Panther37/FreshenMac/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Panther37/FreshenMac/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Panther37/FreshenMac/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Panther37/FreshenMac/compare/v2.1.0...v2.1.1
@@ -341,6 +381,9 @@ Please wrap at 120 characters.
 [1.1.1]: https://github.com/Panther37/FreshenMac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Panther37/FreshenMac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Panther37/FreshenMac/releases/tag/v1.0.0
+[#33]: https://github.com/Panther37/FreshenMac/issues/33
+[#32]: https://github.com/Panther37/FreshenMac/pull/32
+[#31]: https://github.com/Panther37/FreshenMac/issues/31
 [#30]: https://github.com/Panther37/FreshenMac/pull/30
 [#29]: https://github.com/Panther37/FreshenMac/issues/29
 [#28]: https://github.com/Panther37/FreshenMac/pull/28

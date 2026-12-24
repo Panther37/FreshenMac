@@ -5,7 +5,7 @@ A friendly tool that automatically keeps macOS, Homebrew, and App Store apps upd
 [![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey.svg)](https://apple.com/macos)
 [![Python](https://img.shields.io/badge/python-3.9%2B%20%7C%203.15-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-375%20passed-brightgreen.svg)](#running-tests)
+[![Tests](https://img.shields.io/badge/tests-395%20passed-brightgreen.svg)](#running-tests)
 
 ---
 
@@ -114,11 +114,12 @@ python3 src/FreshenMac.py
 | `--debug-limit <N>`     | `-l <N>` | Set a custom character limit for logs (use a negative number for unlimited).                                                                                       |
 | `--trace`               |          | Maximum detail with no character limit. Same as `--debug-limit=-1 -vvvv`.                                                                                          |
 | `--reboot <OPTION>`     | `-r`     | Reboot mode: `force`, `yes`, `skip`, `no`, or `default` (case-insensitive). Overrides reboot requirements.                                                         |
-| `--action <VERB>`       | `-a`     | Run management action (`Install` or `Uninstall`; case-insensitive).                                                                                                |
+| `--action <VERB>`       | `-a`     | Run management action (`Install`, `Uninstall`, `Spinner`, or `Wave`; case-insensitive).                                                                            |
 | `--ignore-mas <APP...>` | `-i`     | Skip App Store apps by name or ID number (for example: `-i iPhoto 408981381`). This is not persistent. See `--save-pref`.                                          |
 | `--schedule [CRON]`     | `--cron` | Set or update the LaunchAgent schedule using cron syntax (e.g. `--schedule "0 18 * * 1"` or `--schedule default`). Run without arguments to view schedule options. |
 | `--save-pref [PREF]`    | `-s`     | Save a setting permanently to your preferences file (`Key=Value`). Run `-s` alone to view all settings and help.                                                   |
 | `--standalone`          | `-z`     | Run once without installing anything or setting up a schedule.                                                                                                     |
+| `--unattended [MIN]`    | `-u`     | Schedule a one-time unattended LaunchAgent run immediately (`-u`) or after `MIN` minutes (`-u 5`).                                                                 |
 | `--dry-run`             |          | Simulate execution without modifying system files or running privileged updates.                                                                                   |
 | `--version`             |          | Show the program name and version number and exit.                                                                                                                 |
 
@@ -298,7 +299,7 @@ flowchart TD
 
 ## Running Tests
 
-FreshenMac has 375 automated tests (requires **Python 3.10+**; the runtime package itself supports **Python 3.9+**).
+FreshenMac has 395 automated tests (requires **Python 3.10+**; the runtime package itself supports **Python 3.9+**).
 These tests verify that everything works correctly and that code follows strict project rules (like keeping classes,
 methods, constants, and imports in alphabetical order):
 

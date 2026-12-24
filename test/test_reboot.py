@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
-from freshenmac.boot import Reboot, RebootState
+from freshenmac.boot import DELAY_REBOOT_SECONDS, Reboot, RebootState
 from freshenmac.computer import MacOS
 from freshenmac.config import APP_INFO
 from freshenmac.util import RunCMD
@@ -219,7 +219,7 @@ class TestReboot(unittest.TestCase):
             self.assertFalse(result)
 
     def test_attempt_authrestart_success(self):
-        """Verifies attempt_authrestart returns True when fdesetup succeeds."""
+        """Verifies attempt_authrestart defaults to -delayminutes -1 with positive timeout."""
         # Arrange: Password provided and fdesetup authrestart returns exit code 0
         self.reboot.dry_run = False
         self.reboot.computer.user_password = 'secret_password'
@@ -230,12 +230,21 @@ class TestReboot(unittest.TestCase):
             MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=True,
         ), patch(
             'freshenmac.boot.util.RunCMD', return_value=make_cmd(errno=0),
-        ):
+        ) as mock_cmd:
             # Act
             result = self.reboot.attempt_authrestart()
 
             # Assert
             self.assertTrue(result)
+            args, kwargs = mock_cmd.call_args
+            self.assertEqual(args[0], ['fdesetup', 'authrestart', '-delayminutes', '-1', '-inputplist'])
+            self.assertEqual(kwargs.get('timeout'), 300)
+
+            # Positive delay adds delay * 60 to the 240s overhead
+            self.reboot.attempt_authrestart(delay_minutes=5)
+            args_pos, kwargs_pos = mock_cmd.call_args
+            self.assertEqual(args_pos[0], ['fdesetup', 'authrestart', '-delayminutes', '5', '-inputplist'])
+            self.assertEqual(kwargs_pos.get('timeout'), 540)
 
     def test_check_and_stop_backup_active_stops_cleanly(self):
         """Verifies check_and_stop_backup requests tmutil stopbackup when a backup is active."""
@@ -471,20 +480,247 @@ class TestReboot(unittest.TestCase):
             self.reboot.graceful_restart()
             mock_ascript.assert_not_called()
 
-    def test_graceful_restart_standard(self):
-        """Verifies standard graceful restart auto-saves open documents and prompts System Events."""
+    def test_graceful_restart_pending_os_apple_silicon(self):
+        """Verifies Apple Silicon OS update path checks user_password without calling fdesetup authrestart."""
+        self.reboot.dry_run = False
+        self.reboot.computer.user_password = 'secret_password'
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            MacOS, 'arm_installed', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch.object(
+            self.reboot, '_prepare_apps_for_restart',
+        ) as mock_prep, patch.object(
+            self.reboot, 'attempt_authrestart',
+        ) as mock_auth, patch.object(
+            self.reboot.computer.softwareupdate, 'install_label', return_value=make_cmd(errno=0),
+        ) as mock_install:
+            self.assertTrue(self.reboot.graceful_restart())
+            mock_prep.assert_called_once_with(quit_apps=True, reopen_apps=True)
+            mock_auth.assert_not_called()
+            mock_install.assert_called_once_with('macOS Sequoia 15.8.4-24H326', force_restart_now=True)
+
+            # Missing password aborts before touching open apps
+            self.reboot.computer.user_password = None
+            mock_prep.reset_mock()
+            mock_install.reset_mock()
+            self.assertFalse(self.reboot.graceful_restart())
+            mock_prep.assert_not_called()
+            mock_install.assert_not_called()
+
+    def test_graceful_restart_pending_os_auth_failure_notifies_manual(self):
+        """Verifies install_label auth failure triggers notify_manual and returns False."""
+        self.reboot.dry_run = False
+        self.reboot.computer.user_password = 'secret_password'
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch.object(
+            self.reboot, '_prepare_apps_for_restart',
+        ), patch.object(
+            self.reboot.computer.softwareupdate,
+            'install_label',
+            return_value=make_cmd(errno=1, stdout='Failed to authenticate'),
+        ), patch.object(
+            self.reboot.computer.softwareupdate, 'notify_manual',
+        ) as mock_notify:
+            self.assertFalse(self.reboot.graceful_restart())
+            mock_notify.assert_called_once_with('macOS Sequoia 15.8.4-24H326')
+
+    def test_graceful_restart_pending_os_intel_order_and_guards(self):
+        """Verifies Intel OS update path pre-checks FileVault, primes -1, then runs install_label."""
+        self.reboot.dry_run = False
+        events: list[str] = []
+
+        # Case 1: Missing password aborts before preparing apps
+        self.reboot.computer.user_password = None
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            self.reboot, '_prepare_apps_for_restart',
+        ) as mock_prep, patch.object(
+            self.reboot.computer.softwareupdate, 'install_label',
+        ) as mock_install:
+            self.assertFalse(self.reboot.graceful_restart())
+            mock_prep.assert_not_called()
+            mock_install.assert_not_called()
+
+        # Case 2: attempt_authrestart failure aborts before install_label
+        self.reboot.computer.user_password = 'secret_password'
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch.object(
+            self.reboot, '_prepare_apps_for_restart',
+        ), patch.object(
+            self.reboot, 'attempt_authrestart', return_value=False,
+        ) as mock_auth, patch.object(
+            self.reboot.computer.softwareupdate, 'install_label',
+        ) as mock_install:
+            self.assertFalse(self.reboot.graceful_restart())
+            mock_auth.assert_called_once_with()
+            mock_install.assert_not_called()
+
+        # Case 3: Success runs prepare -> authrestart(-1) -> install_label in strict order
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch.object(
+            self.reboot, '_prepare_apps_for_restart', side_effect=lambda **kw: events.append('prepare'),
+        ), patch.object(
+            self.reboot, 'attempt_authrestart', side_effect=lambda **kw: (events.append('auth'), True)[1],
+        ) as mock_auth, patch.object(
+            self.reboot.computer.softwareupdate,
+            'install_label',
+            side_effect=lambda *a, **kw: (events.append('install'), make_cmd(errno=0))[1],
+        ) as mock_install:
+            self.assertTrue(self.reboot.graceful_restart())
+            self.assertEqual(events, ['prepare', 'auth', 'install'])
+            mock_auth.assert_called_once_with()
+            mock_install.assert_called_once_with('macOS Sequoia 15.8.4-24H326', force_restart_now=True)
+
+    def test_graceful_restart_pending_os_tal_disabled(self):
+        """Verifies TALLogoutSavesState=0 closes docs, quits non-protected apps, and clears TAL relaunch list."""
+        self.reboot.dry_run = False
+        my_pid = os.getpid()
+        parent_pid = 4242
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if cmd[:2] == ['ps', '-axo']:
+                return make_cmd(stdout=f"{my_pid} {parent_pid}\n{parent_pid} 1\n9999 1\n")
+            return make_cmd(errno=0)
+
+        with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=False,
+        ), patch.dict(
+            os.environ, {'TERM_PROGRAM': 'iTerm.app'}, clear=False,
+        ), patch(
+            'freshenmac.boot.util.RunAppleScript',
+        ) as mock_ascript, patch(
+            'freshenmac.boot.util.RunCMD', side_effect=fake_runcmd,
+        ) as mock_cmd, patch.object(
+            self.reboot.computer.softwareupdate, 'install_label', return_value=make_cmd(errno=0),
+        ) as mock_install, patch(
+            'os.geteuid', return_value=501,
+        ):
+            self.assertTrue(self.reboot.graceful_restart())
+            self.assertEqual(mock_ascript.call_count, 2)
+            save_script = '\n'.join(mock_ascript.call_args_list[0][0][0])
+            quit_script = '\n'.join(mock_ascript.call_args_list[1][0][0])
+            self.assertIn('close every document saving yes', save_script)
+            self.assertIn('quit saving yes', quit_script)
+            self.assertIn('"Finder"', quit_script)
+            self.assertIn('"iTerm2"', quit_script)
+            self.assertIn(str(my_pid), quit_script)
+            self.assertIn(str(parent_pid), quit_script)
+            self.assertNotIn('9999', quit_script)
+            tal_cmds = [c[0][0] for c in mock_cmd.call_args_list if 'TALAppsToRelaunchAtLogin' in c[0][0]]
+            self.assertEqual(
+                tal_cmds,
+                [['defaults', '-currentHost', 'write', 'com.apple.loginwindow', 'TALAppsToRelaunchAtLogin', '-array']],
+            )
+            mock_install.assert_called_once_with('macOS Sequoia 15.8.4-24H326', force_restart_now=True)
+
+    def test_graceful_restart_pending_os_tal_enabled(self):
+        """Verifies TALLogoutSavesState=1 saves docs without quitting apps or clearing TAL relaunch list."""
         self.reboot.dry_run = False
         with patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='macOS Sequoia 15.8.4-24H326',
+        ), patch.object(
             MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
         ), patch(
+            'freshenmac.boot.util.RunAppleScript',
+        ) as mock_ascript, patch.object(
+            self.reboot, '_clear_tal_relaunch_apps',
+        ) as mock_clear, patch.object(
+            self.reboot.computer.softwareupdate, 'install_label', return_value=make_cmd(errno=0),
+        ) as mock_install:
+            self.assertTrue(self.reboot.graceful_restart())
+            self.assertEqual(mock_ascript.call_count, 1)
+            self.assertIn('save every document', '\n'.join(mock_ascript.call_args_list[0][0][0]))
+            mock_clear.assert_not_called()
+            mock_install.assert_called_once_with('macOS Sequoia 15.8.4-24H326', force_restart_now=True)
+
+    def test_graceful_restart_standard(self):
+        """Verifies standard graceful restart honors TALLogoutSavesState and passes state saving preference."""
+        self.reboot.dry_run = False
+        # Case 1: TALLogoutSavesState=0 -> closes docs, clears TAL list, restarts with state saving preference
+        with patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=False,
+        ), patch.object(
+            self.reboot, '_clear_tal_relaunch_apps',
+        ) as mock_clear, patch(
             'freshenmac.boot.util.RunAppleScript',
         ) as mock_ascript:
             self.reboot.graceful_restart()
 
-            # Two AppleScripts: auto-save documents, then tell System Events to restart
+            # Two AppleScripts: close/save documents, then tell System Events to restart
             self.assertEqual(mock_ascript.call_count, 2)
             self.assertIn('close every document saving yes', '\n'.join(mock_ascript.call_args_list[0][0][0]))
-            self.assertEqual(mock_ascript.call_args_list[1][0][0], 'tell application "System Events" to restart')
+            self.assertEqual(
+                mock_ascript.call_args_list[1][0][0],
+                'tell application "System Events" to restart with state saving preference',
+            )
+            mock_clear.assert_called_once()
+
+        # Case 2: TALLogoutSavesState=1 -> saves docs without closing or clearing TAL list
+        with patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch.object(
+            self.reboot, '_clear_tal_relaunch_apps',
+        ) as mock_clear, patch(
+            'freshenmac.boot.util.RunAppleScript',
+        ) as mock_ascript:
+            self.reboot.graceful_restart()
+
+            self.assertEqual(mock_ascript.call_count, 2)
+            self.assertIn('save every document', '\n'.join(mock_ascript.call_args_list[0][0][0]))
+            self.assertEqual(
+                mock_ascript.call_args_list[1][0][0],
+                'tell application "System Events" to restart with state saving preference',
+            )
+            mock_clear.assert_not_called()
+
+    def test_keep_awake_ignores_and_restores_sighup(self):
+        """Verifies keep_awake ignores SIGHUP while active and restores the previous handler on exit."""
+        self.reboot.dry_run = True
+        original_handler = signal.getsignal(signal.SIGHUP)
+        with self.reboot.keep_awake():
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), original_handler)
 
     def test_kill_programs_and_daemons_dry_run(self):
         """Verifies kill_programs_and_daemons performs no actions when dry_run is True."""
@@ -558,6 +794,24 @@ class TestReboot(unittest.TestCase):
             self.assertIn('The computer will force reboot in 2 minutes', args[0])
             self.assertEqual(kwargs.get('giving_up_after'), 120)
             self.assertEqual(kwargs.get('icon'), 'stop')
+
+    def test_prompt_initial_delay_5_min(self):
+        """Verifies prompt_initial offers 3 buttons and returns 'delay' without decrementing snoozes."""
+        self.reboot.dry_run = False
+        self.reboot.snoozes_left = 3
+        with patch.object(
+            self.reboot, 'play_chime',
+        ) as mock_chime, patch(
+            'freshenmac.boot.util.RunAppleScript.dialog',
+            return_value=make_ascript(stdout='button returned:Restart in 5 Min'),
+        ) as mock_dialog:
+            choice = self.reboot.prompt_initial()
+            self.assertEqual(choice, 'delay')
+            self.assertEqual(self.reboot.snoozes_left, 3)
+            mock_chime.assert_called_once_with('Ping')
+            _, kwargs = mock_dialog.call_args
+            self.assertEqual(kwargs.get('buttons'), ('Snooze', 'Restart in 5 Min', 'Restart Now'))
+            self.assertEqual(kwargs.get('default_button'), 'Snooze')
 
     def test_prompt_initial_dry_run(self):
         """Verifies prompt_initial returns 'now' immediately in dry-run mode."""
@@ -704,6 +958,76 @@ class TestReboot(unittest.TestCase):
         # Excess idle time -> clamped to min_seconds
         with patch.object(MacOS, 'all_user_idle_time', new_callable=PropertyMock, return_value=4000):
             self.assertEqual(self.reboot.remaining_idle_time(min_seconds=10), 10)
+
+    def test_reopen_apps_on_login(self):
+        """Verifies reopen_apps_on_login handles 0, 1, false, unset key, and root domain lookup."""
+        self.reboot.dry_run = False
+        cases = [
+            (make_cmd(errno=0, stdout='0\n'), False),
+            (make_cmd(errno=0, stdout='false\n'), False),
+            (make_cmd(errno=0, stdout='1\n'), True),
+            (make_cmd(errno=1, stderr='does not exist'), True),
+        ]
+        with patch('os.geteuid', return_value=501):
+            for cmd_result, expected in cases:
+                with patch('freshenmac.boot.util.RunCMD', return_value=cmd_result) as mock_cmd:
+                    self.assertEqual(self.reboot.reopen_apps_on_login(), expected)
+                    self.assertEqual(
+                        mock_cmd.call_args[0][0],
+                        ['defaults', 'read', 'com.apple.loginwindow', 'TALLogoutSavesState'],
+                    )
+
+        # Root execution reads console user's plist path
+        self.reboot.computer.console_user = 'alice'
+        with patch('os.geteuid', return_value=0), patch(
+            'freshenmac.boot.util.RunCMD', return_value=make_cmd(errno=0, stdout='0\n'),
+        ) as mock_cmd:
+            self.assertFalse(self.reboot.reopen_apps_on_login())
+            self.assertEqual(
+                mock_cmd.call_args[0][0],
+                ['defaults', 'read', '/Users/alice/Library/Preferences/com.apple.loginwindow', 'TALLogoutSavesState'],
+            )
+
+    def test_run_now_flow_delay(self):
+        """Verifies run_now_flow sleeps delay_seconds before attempting graceful_restart."""
+        events: list[str] = []
+        with patch.object(
+            self.reboot, '_sleep', side_effect=lambda s: events.append(f'sleep:{s}'),
+        ), patch.object(
+            self.reboot, 'graceful_restart', side_effect=lambda: (events.append('graceful'), False)[1],
+        ):
+            self.reboot.run_now_flow(delay_seconds=DELAY_REBOOT_SECONDS)
+            self.assertEqual(events, [f'sleep:{DELAY_REBOOT_SECONDS}', 'graceful'])
+
+    def test_run_snooze_flow_delay(self):
+        """Verifies run_snooze_flow dispatches 'delay' to run_now_flow with DELAY_REBOOT_SECONDS."""
+        self.reboot.dry_run = True
+        with patch.object(
+            MacOS, 'is_idle', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            self.reboot, '_sleep',
+        ), patch.object(
+            self.reboot, 'prompt_initial', return_value='delay',
+        ), patch.object(
+            self.reboot, 'run_now_flow',
+        ) as mock_now:
+            self.reboot.run_snooze_flow()
+            mock_now.assert_called_once_with(delay_seconds=DELAY_REBOOT_SECONDS)
+
+    def test_start_reboot_delay(self):
+        """Verifies start_reboot triggers run_now_flow with DELAY_REBOOT_SECONDS on 'delay' choice."""
+        with patch.object(
+            self.reboot, 'prompt_initial', return_value='delay',
+        ), patch.object(
+            self.reboot, 'run_now_flow',
+        ) as mock_now, patch.object(
+            self.reboot, 'run_snooze_flow',
+        ) as mock_snooze, patch.object(
+            self.reboot, 'keep_awake',
+        ):
+            self.reboot.start_reboot()
+            mock_now.assert_called_once_with(delay_seconds=DELAY_REBOOT_SECONDS)
+            mock_snooze.assert_not_called()
 
     def test_start_reboot_now(self):
         """Verifies start_reboot triggers run_now_flow when prompt_initial returns 'now'."""
