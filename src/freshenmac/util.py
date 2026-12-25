@@ -23,7 +23,7 @@ from typing import Any, ClassVar, IO, Literal
 
 from freshenmac import config
 
-FILE_BUILD = 20261223
+FILE_BUILD = 20261224
 PATTERN: dict[str, re.Pattern[str]] = {
     'Word': re.compile(r"\w+"),
 }
@@ -351,7 +351,7 @@ class RunAppleScript:
         if self.debug > 1:
             limit = self.debug_limit
             print(
-                "\n─────── RunAppleScript ───────\n"
+                "\n──────── RunAppleScript ────────\n"
                 f"Command:     {self.script}\n"
                 f"Return Code: {self.returncode}\n"
                 f"Output: \n{self.stdout[:limit]}◊\n"
@@ -1001,6 +1001,35 @@ class Wave(Runner):
 
 
 ''' Functions '''
+
+
+def calc_download_sec(
+    size_mb: float,
+    download_type: str = 'Software Update',
+    *,
+    fallback: int = 0,
+    speed_mbps: float = 0.0,
+) -> int:
+    """
+    Calculates dynamic download timeout (seconds) from package size (MB) and speed (Mbps).
+    Uses config.TIMEOUT for base overhead and unknown-size fallback by download_type:
+    'App Store', 'Homebrew', 'Software Update', or 'macOS'.
+    """
+    is_macos = download_type.lower() == 'macos'
+    section = 'Software Update' if is_macos else download_type
+    overhead_key = 'OS Base Overhead' if is_macos else 'Base Overhead'
+    fallback_key = {'App Store': 'Unknown Size', 'Homebrew': 'Cask'}.get(section, 'Default')
+
+    base_overhead = config.TIMEOUT[section][overhead_key]
+    default_timeout = fallback or config.TIMEOUT[section][fallback_key]
+    if size_mb <= 0.0:
+        return max(default_timeout, base_overhead) if is_macos else default_timeout
+
+    speed = speed_mbps or config.DEFAULTS['download-speed']
+    rate_mb_per_sec = max(0.1, min(config.DEFAULTS['download-speed-max'], speed) / 8.0)
+    buffered_download_sec = (size_mb / rate_mb_per_sec) * (1.0 + config.DEFAULTS['download-speed-buffer'])
+    calculated = int(base_overhead + buffered_download_sec)
+    return max(default_timeout, calculated) if is_macos else calculated
 
 
 def get_log_file() -> Path:

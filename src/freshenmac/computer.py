@@ -12,7 +12,7 @@ from freshenmac.homebrew import HomeBrew
 from freshenmac.mas import AppStore
 from freshenmac.softwareupdate import SoftwareUpdate
 
-FILE_BUILD = 20261103
+FILE_BUILD = 20261224
 
 PATTERN: dict[str, re.Pattern[str]] = {
     'Boot Time': re.compile(r"sec = (?P<epoch>\d+)"),
@@ -55,9 +55,7 @@ class MacOS:
         self.timeout = timeout
         self.upgrade_timeout = upgrade_timeout
         self.user_password = user_password
-        if not download_speed:
-            download_speed = float(self.prefs.get('download-speed') or config.DEFAULTS['Download Speed Mbps'])
-        self.download_speed = download_speed
+        self.download_speed = plist.get_download_speed(download_speed, prefs=self.prefs)
         if force_reboot:
             self.reboot.required.append('Command-Line Override')
 
@@ -272,8 +270,8 @@ class MacOS:
         )
         if not has_os_update:
             has_os_update = bool(
-                    self.softwareupdate.os_ver.get('Downloaded') and
-                    self.softwareupdate.os_ver['Downloaded'] > self.softwareupdate.os_ver.get('Installed'),
+                self.softwareupdate.os_ver.get('Downloaded') and
+                self.softwareupdate.os_ver['Downloaded'] > self.softwareupdate.os_ver.get('Installed'),
             )
         if not has_os_update:
             installed = self.softwareupdate.os_ver.get('Installed', '')
@@ -303,6 +301,7 @@ class MacOS:
             logger=self.log,
             reboot=self.reboot,
             timeout=self.timeout,
+            upgrade_macos=self.prefs.get('upgrade-macos'),
             user_password=self.user_password,
         )
 

@@ -31,32 +31,6 @@ class TestAppStore(unittest.TestCase):
         self.reboot = RebootState()
         self.app_store = AppStore(dry_run=True, reboot=self.reboot)
 
-    def test_calculate_timeout_scales_by_app_size(self):
-        """Verifies calculate_timeout computes dynamic timeout based on app size, speed, and buffer."""
-        app_store = AppStore(dry_run=True, download_speed_mbps=5.0)
-        with patch.object(app_store, 'get_app_size_mb', return_value=194.0):
-            timeout = app_store.calculate_timeout('1474276998')
-            self.assertEqual(timeout, 688)
-
-        # Fallback when size is 0.0
-        with patch.object(app_store, 'get_app_size_mb', return_value=0.0):
-            timeout = app_store.calculate_timeout('unknown_app')
-            self.assertEqual(timeout, app_store.timeout)
-
-        # Fallback to preference / default speed when download_speed_mbps is 0.0
-        app_store_default = AppStore(dry_run=True)
-        self.assertEqual(app_store_default.download_speed_mbps, 0.0)
-        with patch.object(app_store_default, 'get_app_size_mb', return_value=194.0), patch(
-            'freshenmac.plist.load_preferences', return_value={'download-speed': 5.0},
-        ):
-            self.assertEqual(app_store_default.calculate_timeout('1474276998'), 688)
-
-        # Caps assumed server throughput at 25.0 MB/s (200 Mbps) even on 1 Gbps connections
-        app_store_fast = AppStore(dry_run=True, download_speed_mbps=1000.0)
-        with patch.object(app_store_fast, 'get_app_size_mb', return_value=194.0):
-            # 194 / 25.0 * 1.25 = 9.7s + 300s = 309s
-            self.assertEqual(app_store_fast.calculate_timeout('1474276998'), 309)
-
     def test_get_app_size_mb_gb_and_kb(self):
         """Verifies get_app_size_mb correctly parses MB, GB, and KB size strings from mas info."""
         app_store = AppStore(dry_run=False)
@@ -296,6 +270,36 @@ class TestAppStore(unittest.TestCase):
         ) as mock_xcode_cls:
             app_store.update()
             mock_xcode_cls.return_value.check_and_fix_license.assert_called_once()
+
+    def test_update_uses_calculated_timeout(self):
+        """Verifies AppStore.update() passes dynamic calc_download_sec timeout to mas upgrade."""
+        app_store = AppStore(dry_run=False, download_speed_mbps=5.0)
+        outdated_out = "1474276998 HP (1.0 -> 2.0)"
+        upgrade_timeouts: list[int] = []
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if 'outdated' in cmd:
+                return make_cmd(stdout=outdated_out)
+            if 'upgrade' in cmd:
+                upgrade_timeouts.append(kwargs.get('timeout'))
+                return make_cmd(stdout="Upgraded HP")
+            return make_cmd(errno=0)
+
+        with patch.object(
+            AppStore, 'has_mas', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            AppStore, 'mas_path', new_callable=PropertyMock, return_value=Path('/usr/local/bin/mas'),
+        ), patch.object(
+            app_store, 'get_app_size_mb', return_value=194.0,
+        ), patch(
+            'freshenmac.mas.util.is_app_running', return_value=False,
+        ), patch(
+            'freshenmac.mas.util.RunCMD.can_sudo', return_value=True,
+        ), patch(
+            'freshenmac.mas.util.RunCMD', side_effect=fake_runcmd,
+        ):
+            app_store.update()
+            self.assertEqual(upgrade_timeouts, [688])
 
 
 if __name__ == '__main__':

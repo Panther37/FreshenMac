@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import config, plist, util
 from freshenmac.boot import RebootState
 
-FILE_BUILD = 20261222
+FILE_BUILD = 20261224
 
 PATTERN: dict[str, re.Pattern[str]] = {
     'Downloaded Ver':   re.compile(r"Download\w*:? +(?:macOS (?:[A-Za-z]+ ){0,3})?(?P<ver>\d+(?:[.-]\w+)+)(?![%\w.-])"),
@@ -35,6 +35,7 @@ class SoftwareUpdate:
         logger: Any | None = None,
         reboot: RebootState | None = None,
         timeout: int = config.TIMEOUT['Software Update']['Default'],
+        upgrade_macos: bool | None = None,
         user_password: str | None = None,
     ) -> None:
         self.arm_installed = arm_installed
@@ -51,6 +52,7 @@ class SoftwareUpdate:
         self.summary: dict[str, list[str]] = {'available': [], 'downloaded': []}
         self.timeout = timeout
         self.updates_performed = False
+        self.upgrade_macos = upgrade_macos
         self.user_password = user_password
 
     def _parse_a_label(self, a_label: str) -> None:
@@ -59,27 +61,74 @@ class SoftwareUpdate:
         else:
             self._update_software(a_label)
 
+    def _resolve_macos_labels(self, labels: list[str]) -> list[str]:
+        """
+        Checks the installed macOS major version and selects at most one macOS label to stage:
+        - If updates exist on the current major version, stages the smallest increment and notes any others.
+        - If only major OS upgrades exist, stages the smallest when allow_macos_upgrade is True; otherwise logs
+          the available major upgrade options and excludes them from staging.
+        """
+        comp = 'macOS'
+        installed_ver = self.os_ver['Installed']
+        installed_major = (
+            installed_ver.parts[0] if isinstance(installed_ver, util.Version) and installed_ver.parts else None
+        )
+        same_major: list[tuple[util.Version, str]] = []
+        major_upgrades: list[tuple[util.Version, str]] = []
+        for label in labels:
+            if not label.lower().startswith('macos'):
+                continue
+
+            ver = self.get_update_version(label)
+            if installed_major is not None and ver.parts and ver.parts[0] > installed_major:
+                major_upgrades.append((ver, label))
+            else:
+                same_major.append((ver, label))
+
+        if not same_major and not major_upgrades:
+            return labels
+
+        same_major.sort(key=lambda x: x[0])
+        major_upgrades.sort(key=lambda x: x[0])
+
+        chosen_label: str | None = None
+        deferred: list[tuple[util.Version, str, bool]] = []  # (ver, label, is_major)
+        if same_major:
+            chosen_label = same_major[0][1]
+            deferred.extend((ver, label, False) for ver, label in same_major[1:])
+            deferred.extend((ver, label, True) for ver, label in major_upgrades)
+        elif self.allow_macos_upgrade:
+            chosen_label = major_upgrades[0][1]
+            deferred.extend((ver, label, True) for ver, label in major_upgrades[1:])
+        else:
+            deferred.extend((ver, label, True) for ver, label in major_upgrades)
+
+        for ver, label, is_major in deferred:
+            if is_major and not self.allow_macos_upgrade:
+                self.log.print_store(
+                    f"[Skipping] Major macOS upgrade '{label}' ({installed_ver} ─▷ {ver}) is available; "
+                    "major OS upgrades must be installed manually.",
+                    comp,
+                )
+            else:
+                self.log.print_store(
+                    f"[Skipping] Newer macOS update '{label}' is also available; "
+                    f"staging smallest increment '{chosen_label}' first.",
+                    comp,
+                )
+            if label not in self.summary['available'] and label not in self.summary['downloaded']:
+                self.summary['available'].append(label)
+
+        return [label for label in labels if not label.lower().startswith('macos') or label == chosen_label]
+
     def _update_macos(self, a_label: str) -> None:
         comp = 'macOS'
         dl_cmd_args = ['softwareupdate', '-d', a_label]
-        if self.softwareupdate_list:
-            for a_title in PATTERN['SWU Title'].finditer(self.softwareupdate_list.std_all):
-                if a_title.group('title').lower().startswith('macos'):
-                    title = a_title.group('title').strip()
-                    ver = a_title.group('ver')
-                    if not ver:
-                        ver_match = PATTERN['Version'].search(title)
-                        ver = ver_match.group('ver') if ver_match else ''
-                    else:
-                        ver = ver.strip()
-                    if ver:
-                        self.os_ver['Available'] = util.parse_version(ver)
-                    break
-
-        if 'Available' not in self.os_ver:
-            ver_match = PATTERN['Version'].search(a_label)
-            if ver_match:
-                self.os_ver['Available'] = util.parse_version(ver_match.group('ver'))
+        avail_ver = self.get_update_version(a_label)
+        if avail_ver.parts:
+            self.os_ver['Available'] = avail_ver
+        else:
+            self.os_ver.pop('Available', None)
 
         self.log.print_store(f"Downloading update: {a_label}...", comp)
         if not self.dry_run:
@@ -140,10 +189,9 @@ class SoftwareUpdate:
     def _update_software(self, a_label: str) -> None:
         comp = 'macOS'
         self.log.print_store(f"Downloading update: {a_label}...", comp)
-        timeout = self.calculate_timeout(a_label)
         util.RunCMD(
             ['softwareupdate', '-d', a_label],
-            **self.cmd_options(update_options={'taskpolicy': None, 'timeout': timeout}),
+            **self.cmd_options(update_options={'taskpolicy': None, 'timeout': self.calculate_timeout(a_label)}),
         )
         self.log.print_store(f"Installing / staging update: {a_label}...", comp)
         install_cmd = self.install_label(a_label)
@@ -159,30 +207,27 @@ class SoftwareUpdate:
             self.updates_performed = True
             self.summary['downloaded'].append(a_label)
 
+    @property
+    def allow_macos_upgrade(self) -> bool:
+        """Returns True when automatic major macOS upgrades are enabled via override, preferences, or DEFAULTS."""
+        if self.upgrade_macos is not None:
+            return bool(self.upgrade_macos)
+
+        return bool(plist.load_preferences().get('upgrade-macos', config.DEFAULTS['upgrade-macos']))
+
     def calculate_timeout(self, a_label: str) -> int:
         """
         Calculates dynamic timeout in seconds scaled by update size and configured download speed.
         Uses OS Base Overhead (1800s) and floors at self.timeout for macOS updates, and Base Overhead (300s)
-        for other software updates, capping throughput at config.DEFAULTS['Download Speed Max Mbps']:
-        base_overhead + (size_mb / max(0.1, min(max_mbps, speed_mbps) / 8.0)) * (1.0 + buffer).
+        for other software updates, capping throughput at config.DEFAULTS['download-speed-max'].
         """
-        speed_mbps = self.download_speed_mbps
-        if not speed_mbps:
-            prefs = plist.load_preferences()
-            speed_mbps = float(prefs.get('download-speed') or config.DEFAULTS['Download Speed Mbps'])
-
-        buffer = config.DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, min(config.DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
-        is_macos = a_label.lower().startswith('macos')
-        base_overhead = config.TIMEOUT['Software Update']['OS Base Overhead' if is_macos else 'Base Overhead']
-
-        size_mb = self.get_update_size_mb(a_label)
-        if size_mb == 0.0:
-            return max(self.timeout, base_overhead) if is_macos else self.timeout
-
-        buffered_download_sec = (size_mb / rate_mb_per_sec) * (1.0 + buffer)
-        calculated = int(base_overhead + buffered_download_sec)
-        return max(self.timeout, calculated) if is_macos else calculated
+        dl_type = 'macOS' if a_label.lower().startswith('macos') else 'Software Update'
+        return util.calc_download_sec(
+            self.get_update_size_mb(a_label),
+            dl_type,
+            fallback=self.timeout,
+            speed_mbps=plist.get_download_speed(self.download_speed_mbps),
+        )
 
     @staticmethod
     def check_staged_reboot() -> int:
@@ -267,6 +312,33 @@ class SoftwareUpdate:
 
         return 0.0
 
+    def get_update_version(self, a_label: str) -> util.Version:
+        """Extracts the target Version for a specific softwareupdate label from --list metadata or the label itself."""
+        if self.softwareupdate_list and self.softwareupdate_list.std_all:
+            in_label = False
+            for i in self.softwareupdate_list.std_all.splitlines():
+                if label_match := PATTERN['SWU Label'].match(i):
+                    if in_label:
+                        break
+
+                    if label_match.group('label').strip() == a_label.strip():
+                        in_label = True
+                    continue
+
+                if in_label and (title_match := PATTERN['SWU Title'].search(i)):
+                    ver = (title_match.group('ver') or '').strip()
+                    if not ver:
+                        title = title_match.group('title').strip()
+                        ver_match = PATTERN['Version'].search(title)
+                        ver = ver_match.group('ver') if ver_match else ''
+                    if ver:
+                        return util.parse_version(ver)
+
+        if ver_match := PATTERN['Version'].search(a_label):
+            return util.parse_version(ver_match.group('ver'))
+
+        return util.parse_version('')
+
     def install_label(self, a_label: str, force_restart_now: bool = False, timeout: int = 0) -> util.RunCMD:
         timeout = timeout or self.timeout
         install_cmd_args = ['softwareupdate', '--install', a_label]
@@ -347,8 +419,8 @@ class SoftwareUpdate:
             if not labels:
                 return False
 
-            for a_label in labels:
-                self._parse_a_label(a_label)
+            for i in self._resolve_macos_labels(labels):
+                self._parse_a_label(i)
         except KeyboardInterrupt:
             self.log.print_store("\n[Skipped] User canceled macOS software update.", comp)
 

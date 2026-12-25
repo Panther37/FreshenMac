@@ -132,11 +132,11 @@ class TestMacOS(unittest.TestCase):
         # Case 3: Unspecified (0.0) and absent from preferences -> config default
         with patch('freshenmac.plist.load_preferences', return_value={}):
             mac_default = MacOS(download_speed=0.0)
-            self.assertEqual(mac_default.download_speed, config.DEFAULTS['Download Speed Mbps'])
-            self.assertEqual(mac_default.app_store.download_speed_mbps, config.DEFAULTS['Download Speed Mbps'])
+            self.assertEqual(mac_default.download_speed, config.DEFAULTS['download-speed'])
+            self.assertEqual(mac_default.app_store.download_speed_mbps, config.DEFAULTS['download-speed'])
             self.assertEqual(
                 mac_default.softwareupdate.download_speed_mbps,
-                config.DEFAULTS['Download Speed Mbps'],
+                config.DEFAULTS['download-speed'],
             )
 
     def test_filevault_enabled(self):

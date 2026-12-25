@@ -230,7 +230,7 @@ def yield_arguments(some_args: list[str] | None = None) -> argparse.Namespace:
         dest='debug',
         help=(
             'Increase output verbosity.  '
-            f"Limits output to {DEFAULTS['Debug Limit']} characters unless specified with `--debug-limit`"
+            f"Limits output to {DEFAULTS['debug-limit']} characters unless specified with `--debug-limit`"
         ),
     )
     out_group.add_argument(

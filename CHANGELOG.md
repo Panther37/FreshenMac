@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Please wrap at 120 characters.
 
+## [2.4.0] - 2026-12-24
+
+### Added
+- Added `DEFAULTS['upgrade-macos']` (`False` by default) in `src/freshenmac/config.py`, `upgrade-macos` boolean
+  preference support in `SavePreferences` (`src/freshenmac/plist.py`), and `SoftwareUpdate.allow_macos_upgrade`
+  (`src/freshenmac/softwareupdate.py`) so users can opt into automatic major macOS upgrades when desired.
+
+### Changed
+- Extracted shared `calc_download_sec()` timeout helper in `src/freshenmac/util.py` and `plist.get_download_speed()`
+  in `src/freshenmac/plist.py`, refactoring `MacOS.__init__()` (`src/freshenmac/computer.py`), `AppStore.update()`
+  (`src/freshenmac/mas.py`, removing `AppStore.calculate_timeout()`), `HomeBrew.calculate_cask_timeout()`
+  (`src/freshenmac/homebrew.py`), and `SoftwareUpdate.calculate_timeout()` (`src/freshenmac/softwareupdate.py`) to
+  share download-speed resolution and dynamic timeout math.
+- Standardized all `DEFAULTS` dictionary keys in `src/freshenmac/config.py` (and all call sites across `computer.py`,
+  `homebrew.py`, `main.py`, `mas.py`, `softwareupdate.py`, and tests) to `kebab-case` (`arrow`, `debug-limit`,
+  `download-speed`, `download-speed-buffer`, `download-speed-max`, `no-mas`, `plist`, `schedule`,
+  `upgrade-macos`).
+- Updated `SoftwareUpdate` (`src/freshenmac/softwareupdate.py`) so `_resolve_macos_labels()` checks the installed
+  macOS major version to stage only the smallest same-major update when available, skips major macOS upgrades unless
+  `allow_macos_upgrade` is enabled (logging available upgrade options and listing them under `summary['available']`),
+  and parses target versions per label via `get_update_version()` instead of matching only the first `macOS` title in
+  `softwareupdate --list` (resolves [#36]).
+
 ## [2.3.0] - 2026-12-23
 
 ### Added
@@ -29,7 +52,7 @@ Please wrap at 120 characters.
 - Fixed `Reboot.attempt_authrestart()` in `src/freshenmac/boot.py` defaulting to `-delayminutes -1` (with a 300s timeout
   for negative delays) so `fdesetup authrestart` stashes the FileVault unlock key and returns immediately instead of
   blocking and spawning `/sbin/shutdown` before `softwareupdate --install --restart` or `System Events` restart can run
-  (resolves [#33]).
+  ([#35], resolves [#33]).
 - Fixed `Reboot.graceful_restart()` to pre-check FileVault restart capability by platform (`supports_authrestart` on
   Intel/T2, `arm_installed` with `user_password` on Apple Silicon) before touching open apps, prime `authrestart` right
   before rebooting, invoke `notify_manual()` on `install_label()` auth failures, and pass
@@ -366,6 +389,7 @@ Please wrap at 120 characters.
 ### Added
 - Initial release.
 
+[2.4.0]: https://github.com/Panther37/FreshenMac/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/Panther37/FreshenMac/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Panther37/FreshenMac/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Panther37/FreshenMac/compare/v2.1.1...v2.2.0
@@ -381,6 +405,8 @@ Please wrap at 120 characters.
 [1.1.1]: https://github.com/Panther37/FreshenMac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Panther37/FreshenMac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Panther37/FreshenMac/releases/tag/v1.0.0
+[#36]: https://github.com/Panther37/FreshenMac/issues/36
+[#35]: https://github.com/Panther37/FreshenMac/pull/35
 [#33]: https://github.com/Panther37/FreshenMac/issues/33
 [#32]: https://github.com/Panther37/FreshenMac/pull/32
 [#31]: https://github.com/Panther37/FreshenMac/issues/31
