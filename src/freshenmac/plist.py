@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 
 from freshenmac import config, util
 
-FILE_BUILD = 20261209
+FILE_BUILD = 20261224
 
 
 @dataclass
@@ -47,9 +47,7 @@ class CronSchedule:
         for i in a_schedule.split(','):
             part = i.strip()
             if not part.isdigit():
-                raise ValueError(
-                    f"CronSchedule: Invalid integer '{part}' for field '{time_unit_name}'"
-                )
+                raise ValueError(f"CronSchedule: Invalid integer '{part}' for field '{time_unit_name}'")
 
             res.add(int(part))
 
@@ -597,7 +595,7 @@ class SavePreferences(util.PrivilegedCMD):
         'download-speed': {
             'short':   'Minimum expected download speed in Mbps',
             'type':    'float',
-            'help':    'Minimum download speed in Mbps used to calculate dynamic App Store timeouts (default: 5.0)',
+            'help':    'Minimum download speed in Mbps used to calculate dynamic download timeouts (default: 5.0)',
             'example': 'download-speed=10',
         },
         'no-mas':         {
@@ -612,6 +610,12 @@ class SavePreferences(util.PrivilegedCMD):
             'type':    'cron',
             'help':    'LaunchAgent schedule in cron syntax (minute hour day month weekday)',
             'example': 'schedule=0 23 * * 1',
+        },
+        'upgrade-macos':  {
+            'short':   'Allow automatic major macOS upgrades',
+            'type':    'bool',
+            'help':    'Allow downloading and staging major macOS OS upgrades automatically (default: False)',
+            'example': 'upgrade-macos=true',
         },
     }
 
@@ -653,6 +657,21 @@ class SavePreferences(util.PrivilegedCMD):
                     result[key] = CronSchedule.parse(value).to_launchd()
                 except ValueError as err:
                     self.log.print_store(f"[Error] Invalid schedule: {err}", component='Preferences')
+                    self._parse_error = True
+                    return {}
+
+            elif self.SCHEMA[key]['type'] == 'bool':
+                if isinstance(value, bool):
+                    result[key] = value
+                elif isinstance(value, str) and value.strip().lower() in ('1', 'true', 'yes', 'on'):
+                    result[key] = True
+                elif isinstance(value, str) and value.strip().lower() in ('0', 'false', 'no', 'off'):
+                    result[key] = False
+                else:
+                    self.log.print_store(
+                        f"[Error] Invalid boolean for '{key}': '{value}' (expected true/false)",
+                        component='Preferences',
+                    )
                     self._parse_error = True
                     return {}
 
@@ -828,6 +847,25 @@ class StartupRun:
     @target_plist.setter
     def target_plist(self, val: Path) -> None:
         self.agent.target_plist = val
+
+
+def get_download_speed(speed_mbps: float = 0.0, *, prefs: dict[str, Any] | None = None) -> float:
+    """Returns configured download speed in Mbps from explicit value, prefs, or config default."""
+    if speed_mbps:
+        return float(speed_mbps)
+
+    source = load_preferences() if prefs is None else prefs
+    raw = source.get('download-speed')
+    if raw is not None:
+        try:
+            speed = float(raw)
+            if speed > 0:
+                return speed
+
+        except (TypeError, ValueError):
+            pass  # Fall back to configured default for non-numeric or empty preference values
+
+    return float(config.DEFAULTS['download-speed'])
 
 
 def load_preferences() -> dict[str, Any]:

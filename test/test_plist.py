@@ -10,6 +10,7 @@ from freshenmac.plist import (
     LaunchAgent,
     SavePreferences,
     StartupRun,
+    get_download_speed,
     load_preferences,
 )
 from freshenmac.util import Logger, RunCMD
@@ -723,6 +724,21 @@ class TestSavePreferences(unittest.TestCase):
         calls = [c[0][0] for c in mock_logger.print_store.call_args_list]
         self.assertTrue(any("[Dry-run] Would save preferences" in call for call in calls))
 
+    def test_save_upgrade_macos_boolean(self):
+        """Verifies upgrade-macos preference parses boolean strings and rejects invalid values."""
+        self.assertEqual(
+            SavePreferences('upgrade-macos=true', dry_run=True).updates,
+            {'upgrade-macos': True},
+        )
+        self.assertEqual(
+            SavePreferences('upgrade-macos=0', dry_run=True).updates,
+            {'upgrade-macos': False},
+        )
+        mock_logger = MagicMock()
+        invalid = SavePreferences('upgrade-macos=maybe', dry_run=True, logger=mock_logger)
+        self.assertTrue(invalid._parse_error)
+        self.assertEqual(invalid.updates, {})
+
     def test_unknown_key_logs_to_component(self):
         """Verifies parse error logged when unknown preference key is supplied."""
         mock_logger = MagicMock()
@@ -865,6 +881,42 @@ class TestStartupRun(unittest.TestCase):
         agent = StartupRun(dry_run=False)
         with patch('freshenmac.plist.write_file', side_effect=PermissionError("denied")):
             self.assertFalse(agent.schedule())
+
+
+class TestGetDownloadSpeed(unittest.TestCase):
+    """Unit tests for get_download_speed preference and default resolution."""
+
+    def test_explicit_speed_skips_load_preferences(self):
+        """Verifies explicit positive speed_mbps returns immediately without loading preferences."""
+        with patch('freshenmac.plist.load_preferences') as mock_load:
+            self.assertEqual(get_download_speed(42.5), 42.5)
+            mock_load.assert_not_called()
+
+    def test_fallback_for_missing_or_invalid_values(self):
+        """Verifies missing, None, zero, negative, empty, or non-numeric prefs fall back to DEFAULTS."""
+        default_speed = float(DEFAULTS['download-speed'])
+        for raw_prefs in (
+            {},
+            {'download-speed': None},
+            {'download-speed': 0},
+            {'download-speed': -10},
+            {'download-speed': ''},
+            {'download-speed': 'fast'},
+        ):
+            with self.subTest(prefs=raw_prefs):
+                self.assertEqual(get_download_speed(prefs=raw_prefs), default_speed)
+
+    def test_loads_preferences_when_prefs_none(self):
+        """Verifies get_download_speed calls load_preferences() when prefs is omitted."""
+        with patch('freshenmac.plist.load_preferences', return_value={'download-speed': '12.5'}) as mock_load:
+            self.assertEqual(get_download_speed(), 12.5)
+            mock_load.assert_called_once()
+
+    def test_prefs_kwarg_skips_load_preferences(self):
+        """Verifies passing prefs dict reads download-speed without calling load_preferences()."""
+        with patch('freshenmac.plist.load_preferences') as mock_load:
+            self.assertEqual(get_download_speed(prefs={'download-speed': 25}), 25.0)
+            mock_load.assert_not_called()
 
 
 if __name__ == '__main__':

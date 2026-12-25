@@ -13,10 +13,10 @@ from typing import Any
 from freshenmac import fix, plist
 from freshenmac.boot import RebootState
 from freshenmac.config import APP_INFO, DEFAULTS, TIMEOUT
-from freshenmac.util import Logger, RunCMD, Version, parse_version
+from freshenmac.util import Logger, RunCMD, Version, calc_download_sec, parse_version
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261222
+FILE_BUILD = 20261224
 NEW_INSTALL = 'New Install'
 PATTERN: dict[str, re.Pattern[str]] = {
     'Content Length': re.compile(r"content-length:\s*(?P<length>\d+)", re.IGNORECASE),
@@ -57,7 +57,7 @@ class BrewBottles:
         snapshot_end: dict[str, str],
         attempted_updates: list[str],
         attempted_installs: list[str],
-        arrow: str = DEFAULTS['Arrow'],
+        arrow: str = DEFAULTS['arrow'],
     ) -> dict[str, dict[str, str]]:
         """
         Computes updated, unchanged, and newly installed version mappings between snapshots.
@@ -196,7 +196,7 @@ class HomeBrew:
         self,
         is_arm: bool,
         *,
-        arrow: str = DEFAULTS['Arrow'],
+        arrow: str = DEFAULTS['arrow'],
         cask_timeout: int = TIMEOUT['Homebrew']['Cask'],
         cmake_timeout: int = TIMEOUT['Homebrew']['CMake Build'],
         debug_vars: dict[str, int] | None = None,
@@ -906,21 +906,12 @@ class HomeBrew:
 
     def calculate_cask_timeout(self, cask_token: str) -> int:
         """Calculates dynamic timeout in seconds scaled by cask size and configured download speed."""
-        speed_mbps = self.download_speed_mbps
-        if not speed_mbps:
-            prefs = plist.load_preferences()
-            speed_mbps = float(prefs.get('download-speed') or DEFAULTS['Download Speed Mbps'])
-
-        buffer = DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, min(DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
-
-        size_mb = self.get_cask_size_mb(cask_token)
-        if size_mb == 0.0:
-            return self.cask_timeout
-
-        buffered_download_sec = (size_mb / rate_mb_per_sec) * (1.0 + buffer)
-        base_overhead = TIMEOUT['Homebrew']['Base Overhead']
-        return int(base_overhead + buffered_download_sec)
+        return calc_download_sec(
+            self.get_cask_size_mb(cask_token),
+            'Homebrew',
+            fallback=self.cask_timeout,
+            speed_mbps=plist.get_download_speed(self.download_speed_mbps),
+        )
 
     def cmd_options(self, update_options: dict | None = None, **kwargs: Any) -> dict[str, Any]:
         """Common options dictionary for long-running system/app updates under utility QoS."""

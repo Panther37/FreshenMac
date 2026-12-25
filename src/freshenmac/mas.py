@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import boot, config, plist, util
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261222
+FILE_BUILD = 20261224
 PATTERN: dict[str, re.Pattern[str]] = {
     'Mas Size':   re.compile(r"Size\s+.*?([0-9,]+(?:\.[0-9]+)?)\s*(GB|MB|KB)", re.IGNORECASE),
     'Mas Update': re.compile(r"^\s*(?P<id>\d+)\s+(?P<name>.+?)\s+(?P<vers>\([^)]+\))"),
@@ -42,27 +42,6 @@ class AppStore:
         self.summary: dict[str, dict[str, str]] = {'installed': {}, 'unchanged': {}, 'updated': {}}
         self.timeout = timeout
         self.updates_performed = False
-
-    def calculate_timeout(self, app_id: str) -> int:
-        """
-        Calculates dynamic timeout in seconds scaled by app size and configured download speed.
-        Base overhead (300s) + (size_mb / (speed_mbps / 8.0)) * (1.0 + buffer).
-        """
-        speed_mbps = self.download_speed_mbps
-        if not speed_mbps:
-            prefs = plist.load_preferences()
-            speed_mbps = float(prefs.get('download-speed') or config.DEFAULTS['Download Speed Mbps'])
-
-        buffer = config.DEFAULTS['Download Speed Buffer']
-        rate_mb_per_sec = max(0.1, min(config.DEFAULTS['Download Speed Max Mbps'], speed_mbps) / 8.0)
-
-        size_mb = self.get_app_size_mb(app_id)
-        if size_mb == 0.0:
-            return self.timeout
-
-        buffered_download_sec = (size_mb / rate_mb_per_sec) * (1.0 + buffer)
-        base_overhead = config.TIMEOUT['App Store']['Base Overhead']
-        return int(base_overhead + buffered_download_sec)
 
     def cmd_options(self, update_options: dict | None = None) -> dict[str, Any]:
         """Common options dictionary for long-running App Store updates under utility QoS."""
@@ -177,7 +156,7 @@ class AppStore:
         for line in outdated_cmd.splitlines(clean=True):
             match = PATTERN['Mas Update'].match(line)
             if match:
-                vers = match.group('vers').strip('()').replace('->', config.DEFAULTS['Arrow']).strip()
+                vers = match.group('vers').strip('()').replace('->', config.DEFAULTS['arrow']).strip()
                 found_updates.append((match.group('id'), match.group('name').strip(), vers))
 
         self.log.print_store(f"Found {len(found_updates)} {comp} update{'s' if len(found_updates) != 1 else ''}:", comp)
@@ -232,7 +211,12 @@ class AppStore:
 
         for app_id, app_name, version_info in updatable_apps:
             self.log.print_store(f"════ Updating {app_name} ({app_id}) ════", comp)
-            app_timeout = self.calculate_timeout(app_id)
+            app_timeout = util.calc_download_sec(
+                self.get_app_size_mb(app_id),
+                'App Store',
+                fallback=self.timeout,
+                speed_mbps=plist.get_download_speed(self.download_speed_mbps),
+            )
             if self.debug_vars.get('debug', 0) > 0:
                 self.log.printf(f"[MAS] Dynamic timeout for '{app_name}' ({app_id}): {app_timeout}s")
             try:

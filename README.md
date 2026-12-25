@@ -5,7 +5,7 @@ A friendly tool that automatically keeps macOS, Homebrew, and App Store apps upd
 [![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey.svg)](https://apple.com/macos)
 [![Python](https://img.shields.io/badge/python-3.9%2B%20%7C%203.15-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-395%20passed-brightgreen.svg)](#running-tests)
+[![Tests](https://img.shields.io/badge/tests-410%20passed-brightgreen.svg)](#running-tests)
 
 ---
 
@@ -36,7 +36,8 @@ When the Mac is truly idle, it politely restarts the computer.
   not lose any work. It cleanly schedules an update for that app the next time you log in, without triggering an
   unnecessary system reboot prompt. You can also ignore apps by name or ID number.
 - **Apple & macOS Updates:** Stages and downloads Apple system and software updates (including macOS, Safari, and
-  security patches) in the background. Verifies staged payloads on disk against Apple's update index to avoid
+  security patches) in the background. Prefers the smallest update on the current major macOS version and skips major
+  OS upgrades by default for manual installation. Verifies staged payloads on disk against Apple's update index to avoid
   false-positive reboot prompts. If an Apple Silicon Mac needs Volume Owner authentication, FreshenMac shows a friendly
   pop-up dialog and opens the right System Settings screen for you.
 - **Xcode Tools:** Automatically accepts the Xcode license. It also sets up Xcode components quietly so you do not see
@@ -111,13 +112,13 @@ python3 src/FreshenMac.py
 | Flag                    | Short    | Description                                                                                                                                                        |
 |:------------------------|:---------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--verbose`             | `-v`     | Show more detail (`-v`, `-vv`, etc.). Also limits output to 10,000 characters unless you set `--debug-limit`.                                                      |
-| `--debug-limit <N>`     | `-l <N>` | Set a custom character limit for logs (use a negative number for unlimited).                                                                                       |
+| `--debug-limit <N>`     | `-l <N>` | Enable `-vv`-level verbosity with a custom character limit for logs (use a negative number for unlimited).                                                         |
 | `--trace`               |          | Maximum detail with no character limit. Same as `--debug-limit=-1 -vvvv`.                                                                                          |
 | `--reboot <OPTION>`     | `-r`     | Reboot mode: `force`, `yes`, `skip`, `no`, or `default` (case-insensitive). Overrides reboot requirements.                                                         |
 | `--action <VERB>`       | `-a`     | Run management action (`Install`, `Uninstall`, `Spinner`, or `Wave`; case-insensitive).                                                                            |
-| `--ignore-mas <APP...>` | `-i`     | Skip App Store apps by name or ID number (for example: `-i iPhoto 408981381`). This is not persistent. See `--save-pref`.                                          |
+| `--ignore-mas <APP...>` | `-i`     | Skip App Store apps by name or ID number (for example: `-i iPhoto 408981381`). Also `--skip-mas` / `--skip-app`. Not persistent; see `--save-pref`.                |
 | `--schedule [CRON]`     | `--cron` | Set or update the LaunchAgent schedule using cron syntax (e.g. `--schedule "0 18 * * 1"` or `--schedule default`). Run without arguments to view schedule options. |
-| `--save-pref [PREF]`    | `-s`     | Save a setting permanently to your preferences file (`Key=Value`). Run `-s` alone to view all settings and help.                                                   |
+| `--save-pref [PREF]`    | `-s`     | Save a setting permanently to your preferences file (`Key=Value`). Also `--save-prefs`. Run `-s` alone to view all settings and help.                              |
 | `--standalone`          | `-z`     | Run once without installing anything or setting up a schedule.                                                                                                     |
 | `--unattended [MIN]`    | `-u`     | Schedule a one-time unattended LaunchAgent run immediately (`-u`) or after `MIN` minutes (`-u 5`).                                                                 |
 | `--dry-run`             |          | Simulate execution without modifying system files or running privileged updates.                                                                                   |
@@ -129,9 +130,10 @@ These settings can be saved permanently using `--save-pref Key=Value`:
 
 | Preference Key   | Value / Format | Description                                                                                                             |
 |:-----------------|:---------------|:------------------------------------------------------------------------------------------------------------------------|
-| `download-speed` | `<MBPS>`       | Minimum download speed in Mbps (default: 5.0) used for dynamic App Store timeouts (includes a 25% safety buffer).       |
+| `download-speed` | `<MBPS>`       | Minimum download speed in Mbps (default: 5.0) used for dynamic download timeouts (includes a 25% safety buffer).        |
 | `no-mas`         | `<APP...>`     | Space-separated list of App Store app names or IDs to permanently skip (e.g. `no-mas="iPhoto 408981381"`).              |
 | `schedule`       | `<CRON>`       | LaunchAgent schedule in standard 5-field cron syntax (e.g. `schedule="0 6 * * 1"`). Also configurable via `--schedule`. |
+| `upgrade-macos`  | `<BOOL>`       | Allow automatic major macOS OS upgrades (`true` or `false`, default: `false`).  NOT SUGGESTED                           |
 
 ---
 
@@ -188,7 +190,7 @@ freshenmac --save-pref
 # Set a persistent schedule using cron syntax
 freshenmac --save-pref "schedule=0 18 * * 1"
 
-# Set minimum expected download speed for dynamic App Store timeouts (in Mbps)
+# Set minimum expected download speed for dynamic download timeouts (in Mbps)
 freshenmac --save-pref download-speed=10
 
 # Skip an App Store app by name (for example, old software like iPhoto)
@@ -207,7 +209,7 @@ freshenmac --save-pref "no-mas=Aperture 408981381"
 
 FreshenMac keeps your Mac secure without getting in your way:
 
-1. **Checks Uptime and Requirements:** It only suggests a restart if your Mac has been turned on for more than 15 days,
+1. **Checks Uptime and Requirements:** It only suggests a restart if your Mac has been turned on for more than 30 days,
    or if an installed or staged Apple update requires a reboot.
 2. **Asks Before Restarting:** If someone is using the Mac, a pop-up box asks you to **Restart Now** or **Snooze**.
 3. **Waits for Idle Time:** If you click Snooze, FreshenMac waits until nobody is using the keyboard, mouse, or
@@ -276,7 +278,9 @@ flowchart TD
 - `freshenmac/mas.py`: Updates Mac App Store apps using `mas`. Checks for running apps with `util.is_app_running` so it
   does not interrupt your work, deferring them via `StartupRun` without triggering false reboots.
 - `freshenmac/softwareupdate.py`: Downloads and installs Apple software and macOS updates (including Safari and
-  developer tools). Validates and counts staged payload directories on disk to avoid false-positive reboot requests.
+  developer tools). Inspects the installed macOS major version via `_resolve_macos_labels()` to stage only the smallest
+  same-major increment and skip major upgrades unless `upgrade-macos` is enabled, parses target versions per label via
+  `get_update_version()`, and validates staged payload directories on disk to avoid false-positive reboot requests.
   Opens System Settings if an owner password is required.
 - `freshenmac/boot.py`: Defines state tracking (`ActionState`, `RebootState`) and handles computer
   restarts. Manages snooze dialogs, idle countdowns, Time Machine safety, and FileVault fast restarts.
@@ -286,20 +290,22 @@ flowchart TD
     - `LaunchAgent`: Creates background schedule files in `/Library/LaunchAgents` and configures
       `/etc/sudoers.d/freshenmac` for unattended maintenance.
     - `StartupRun`: Creates a one-time login task to finish updating apps that were open during the main run.
-    - `SavePreferences` and `load_preferences`: Reads and saves system-wide preferences in `/Library/Preferences/`.
+    - `SavePreferences` and `load_preferences`: Reads and saves system-wide preferences (including boolean
+      `upgrade-macos`) in `/Library/Preferences/`, with `get_download_speed()` resolving configured download speed.
     - `CronSchedule`: Encapsulates calendar intervals and parses 5-part cron syntax or launchd dictionaries into
       Cartesian intervals.
 - `freshenmac/config.py`: Stores default settings, timeouts, file paths, and rules.
-- `freshenmac/util.py`: Helper tools: runs shell commands (`RunCMD`), executes AppleScript (`RunAppleScript`), detects
-  active applications (`is_app_running`), handles safe string joining (`str_join`), parses natural version numbers
-  (`Version`), manages masked user authentication credentials (`TortimerCreds`), keeps administrator permissions active
-  (`SudoKeepAlive`), and draws the progress spinner (`Wave`).
+- `freshenmac/util.py`: Helper tools: runs shell commands (`RunCMD`), calculates dynamic download timeouts
+  (`calc_download_sec`), executes AppleScript (`RunAppleScript`), detects active applications (`is_app_running`),
+  handles safe string joining (`str_join`), parses natural version numbers (`Version`), manages masked user
+  authentication credentials (`TortimerCreds`), keeps administrator permissions active (`SudoKeepAlive`), and draws the
+  progress spinner (`Wave`).
 
 ---
 
 ## Running Tests
 
-FreshenMac has 395 automated tests (requires **Python 3.10+**; the runtime package itself supports **Python 3.9+**).
+FreshenMac has 410 automated tests (requires **Python 3.10+**; the runtime package itself supports **Python 3.9+**).
 These tests verify that everything works correctly and that code follows strict project rules (like keeping classes,
 methods, constants, and imports in alphabetical order):
 

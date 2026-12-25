@@ -31,6 +31,9 @@ class TestSoftwareUpdate(unittest.TestCase):
     def setUp(self):
         """Initializes a dry-run SoftwareUpdate instance with a clean RebootState."""
         self.reboot = RebootState()
+        self._prefs_patcher = patch('freshenmac.plist.load_preferences', return_value={})
+        self._prefs_patcher.start()
+        self.addCleanup(self._prefs_patcher.stop)
         with patch('freshenmac.softwareupdate.util.RunCMD') as mock_cmd:
             mock_cmd.return_value = make_cmd(stdout='15.0\n')
             self.swu = SoftwareUpdate(dry_run=True, reboot=self.reboot)
@@ -212,6 +215,21 @@ class TestSoftwareUpdate(unittest.TestCase):
         self.assertEqual(swu.get_update_size_mb('Package-KB'), 1.0)
         self.assertEqual(swu.get_update_size_mb('Package-NoSize'), 0.0)
 
+    def test_get_update_version_per_label(self):
+        """Verifies get_update_version resolves the exact version for each label instead of the first macOS title."""
+        output = (
+            "* Label: Safari27.3.1TahoeAuto-27.3.1\n"
+            "\tTitle: Safari, Version: 27.3.1, Size: 180000KiB, Recommended: YES\n"
+            "* Label: macOS Tahoe 26.7.5-25G450\n"
+            "\tTitle: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 1500000KiB, Recommended: YES, Action: restart\n"
+            "* Label: macOS 27.3.1-26C91\n"
+            "\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 14000000KiB, Recommended: YES, Action: restart\n"
+        )
+        self.swu.softwareupdate_list = make_cmd(stdout=output)
+        self.assertEqual(self.swu.get_update_version('macOS Tahoe 26.7.5-25G450'), parse_version('26.7.5'))
+        self.assertEqual(self.swu.get_update_version('macOS 27.3.1-26C91'), parse_version('27.3.1'))
+        self.assertEqual(self.swu.get_update_version('macOS Sequoia 15.8.5-24H350'), parse_version('15.8.5'))
+
     def test_init_defaults(self):
         """Verifies default values upon initialization."""
         self.assertTrue(self.swu.dry_run)
@@ -386,6 +404,7 @@ class TestSoftwareUpdate(unittest.TestCase):
     def test_update_os_failed_to_authenticate_notifies(self):
         """Verifies authentication failure during download triggers manual user notification."""
         self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('27.0')
 
         def fake_runcmd(cmd, *args, **kwargs):
             mock = MagicMock()
@@ -406,6 +425,162 @@ class TestSoftwareUpdate(unittest.TestCase):
             self.swu.update()
             mock_notify.assert_called_once_with('macOS 27.0.1-26A434')
             self.assertIn('macOS 27.0.1-26A434', self.swu.summary['available'])
+
+    def test_update_prefers_smallest_same_major_and_skips_major_os_upgrade(self):
+        """Verifies major macOS upgrades are skipped for manual install while same-major point updates stage cleanly."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.6')
+        executed_cmds: list[list[str]] = []
+
+        list_output = (
+            "* Label: Safari27.3.1TahoeAuto-27.3.1\n"
+            "\tTitle: Safari, Version: 27.3.1, Action: restart\n"
+            "* Label: macOS Tahoe 26.7.5-25G450\n"
+            "\tTitle: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 1500000KiB, Action: restart\n"
+            "* Label: macOS 27.3.1-26C91\n"
+            "\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 14000000KiB, Action: restart\n"
+        )
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            executed_cmds.append(cmd)
+            if '--list' in cmd:
+                return make_cmd(stdout=list_output)
+            if cmd == ['softwareupdate', '-d', 'macOS Tahoe 26.7.5-25G450']:
+                return make_cmd(stdout='Downloaded: macOS Tahoe 26.7.5\n')
+            return make_cmd(stdout='Done.')
+
+        with patch(
+            'freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd,
+        ), patch.object(
+            self.swu.log, 'print_store',
+        ) as mock_log:
+            self.assertTrue(self.swu.update())
+
+        # Downloaded 26.7.5 and Safari, never attempted to download major upgrade 27.3.1
+        self.assertIn(['softwareupdate', '-d', 'macOS Tahoe 26.7.5-25G450'], executed_cmds)
+        self.assertNotIn(['softwareupdate', '-d', 'macOS 27.3.1-26C91'], executed_cmds)
+        self.assertEqual(self.swu.os_ver.get('Label'), 'macOS Tahoe 26.7.5-25G450')
+        self.assertEqual(self.swu.os_ver.get('Downloaded'), parse_version('26.7.5'))
+        self.assertEqual(
+            self.swu.summary['downloaded'],
+            ['Safari27.3.1TahoeAuto-27.3.1', 'macOS Tahoe 26.7.5-25G450'],
+        )
+        self.assertEqual(self.swu.summary['available'], ['macOS 27.3.1-26C91'])
+        self.assertEqual(self.reboot.required, ['Apple Software Updates', 'macOS update: 26.6 ─▷ 26.7.5'])
+        self.assertTrue(
+            any("Major macOS upgrade 'macOS 27.3.1-26C91'" in c.args[0] for c in mock_log.call_args_list),
+        )
+
+    def test_update_skips_multiple_major_upgrades_when_no_same_major(self):
+        """Verifies when multiple major macOS upgrades are offered with no same-major update, all are skipped."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('15.8.5')
+        executed_cmds: list[list[str]] = []
+
+        list_output = (
+            "* Label: Safari18.0-24H123\n"
+            "\tTitle: Safari, Version: 18.0, Action: restart\n"
+            "* Label: macOS Tahoe 26.7.5-25G450\n"
+            "\tTitle: macOS Tahoe 26.7.5, Version: 26.7.5, Action: restart\n"
+            "* Label: macOS 27.3.1-26C91\n"
+            "\tTitle: macOS 27.3.1, Version: 27.3.1, Action: restart\n"
+        )
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            executed_cmds.append(cmd)
+            if '--list' in cmd:
+                return make_cmd(stdout=list_output)
+            return make_cmd(stdout='Done.')
+
+        with patch(
+            'freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd,
+        ), patch.object(
+            self.swu.log, 'print_store',
+        ) as mock_log:
+            self.assertTrue(self.swu.update())
+
+        self.assertNotIn(['softwareupdate', '-d', 'macOS Tahoe 26.7.5-25G450'], executed_cmds)
+        self.assertNotIn(['softwareupdate', '-d', 'macOS 27.3.1-26C91'], executed_cmds)
+        self.assertEqual(self.swu.summary['downloaded'], ['Safari18.0-24H123'])
+        self.assertEqual(
+            self.swu.summary['available'],
+            ['macOS Tahoe 26.7.5-25G450', 'macOS 27.3.1-26C91'],
+        )
+        self.assertTrue(
+            any("Major macOS upgrade 'macOS Tahoe 26.7.5-25G450'" in c.args[0] for c in mock_log.call_args_list),
+        )
+        self.assertTrue(
+            any("Major macOS upgrade 'macOS 27.3.1-26C91'" in c.args[0] for c in mock_log.call_args_list),
+        )
+
+    def test_update_skips_only_major_os_upgrade_without_reboot(self):
+        """Verifies when only a major macOS upgrade is offered, no download or reboot is triggered."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.7.5')
+        executed_cmds: list[list[str]] = []
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            executed_cmds.append(cmd)
+            if '--list' in cmd:
+                return make_cmd(
+                    stdout="* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Action: restart\n",
+                )
+            return make_cmd(stdout='Unexpected')
+
+        with patch('freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd):
+            self.assertFalse(self.swu.update())
+
+        self.assertEqual(executed_cmds, [['softwareupdate', '--list']])
+        self.assertEqual(self.swu.summary['downloaded'], [])
+        self.assertEqual(self.swu.summary['available'], ['macOS 27.3.1-26C91'])
+        self.assertEqual(self.reboot.required, [])
+
+    def test_update_stages_smallest_when_multiple_same_major_offered(self):
+        """Verifies when two same-major macOS updates appear, the smallest stages first and larger is noted available."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.6')
+        list_output = (
+            "* Label: macOS Tahoe 26.7.5-25G450\n"
+            "\tTitle: macOS Tahoe 26.7.5, Version: 26.7.5, Action: restart\n"
+            "* Label: macOS Tahoe 26.6.1-25G100\n"
+            "\tTitle: macOS Tahoe 26.6.1, Version: 26.6.1, Action: restart\n"
+        )
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if '--list' in cmd:
+                return make_cmd(stdout=list_output)
+            return make_cmd(stdout='Downloaded: macOS Tahoe 26.6.1\n')
+
+        with patch('freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd):
+            self.assertTrue(self.swu.update())
+
+        self.assertEqual(self.swu.os_ver.get('Label'), 'macOS Tahoe 26.6.1-25G100')
+        self.assertEqual(self.swu.summary['downloaded'], ['macOS Tahoe 26.6.1-25G100'])
+        self.assertEqual(self.swu.summary['available'], ['macOS Tahoe 26.7.5-25G450'])
+
+    def test_upgrade_macos_enabled_via_defaults_or_prefs(self):
+        """Verifies DEFAULTS['upgrade-macos']=True allows staging major OS upgrades."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.7.5')
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if '--list' in cmd:
+                return make_cmd(
+                    stdout="* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Action: restart\n",
+                )
+            return make_cmd(stdout='Downloaded: macOS 27.3.1\n')
+
+        with patch.dict(
+            'freshenmac.config.DEFAULTS', {'upgrade-macos': True},
+        ), patch(
+            'freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd,
+        ):
+            self.assertTrue(self.swu.update())
+
+        self.assertEqual(self.swu.os_ver.get('Label'), 'macOS 27.3.1-26C91')
+        self.assertEqual(self.swu.os_ver.get('Downloaded'), parse_version('27.3.1'))
+        self.assertEqual(self.swu.summary['downloaded'], ['macOS 27.3.1-26C91'])
+        self.assertEqual(self.reboot.required, ['macOS update: 26.7.5 ─▷ 27.3.1'])
 
     def test_update_software_uses_calculated_timeout(self):
         """Verifies _update_software passes calculated dynamic timeout to RunCMD."""

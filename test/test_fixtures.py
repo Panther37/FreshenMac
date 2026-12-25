@@ -10,6 +10,7 @@ from freshenmac.homebrew import HomeBrew
 from freshenmac.mas import AppStore
 from freshenmac.plist import CronSchedule, LaunchAgent, SavePreferences, StartupRun, load_preferences
 from freshenmac.softwareupdate import SoftwareUpdate
+from freshenmac.util import calc_download_sec
 from freshenmac.xcode import Xcode
 from test.sim_run_cmd import SimRunCMD
 
@@ -228,8 +229,17 @@ class TestFixtures(unittest.TestCase):
         with patch.object(AppStore, 'has_mas', return_value=True), patch(
             'freshenmac.mas.util.RunCMD', return_value=sim,
         ):
-            self.assertEqual(app_store.get_app_size_mb('1447605203'), 770.0)
-            self.assertEqual(app_store.calculate_timeout('1447605203'), 1070)
+            size_mb = app_store.get_app_size_mb('1447605203')
+            self.assertEqual(size_mb, 770.0)
+            self.assertEqual(
+                calc_download_sec(
+                    size_mb,
+                    'App Store',
+                    fallback=app_store.timeout,
+                    speed_mbps=app_store.download_speed_mbps,
+                ),
+                1070,
+            )
 
     def test_mas_outdated_fixture(self):
         """Verifies mas outdated fixture parses available application upgrades."""

@@ -15,6 +15,7 @@ from freshenmac.util import (
     SudoKeepAlive,
     TortimerCreds,
     Version,
+    calc_download_sec,
     get_log_file,
     parse_version,
 )
@@ -1097,6 +1098,37 @@ class TestVersion(unittest.TestCase):
         self.assertEqual(Version.parse('1.0'), '1.0.0')
         self.assertLess(Version.parse('1.0.0-rc1'), '1.0.0')
         self.assertLess(Version.parse('1.0.0'), '1.0.0-patch1')
+
+
+class TestCalcDownloadSec(unittest.TestCase):
+    """Unit tests for calc_download_sec dynamic download timeout calculation."""
+
+    def test_download_type_overheads_and_scaling(self):
+        """Verifies base overheads and dynamic scaling across App Store, Homebrew, Software Update, and macOS."""
+        # 100 MB at 100 Mbps (12.5 MB/s) * 1.25 buffer = 10s
+        self.assertEqual(calc_download_sec(100.0, 'App Store', speed_mbps=100.0), 310)
+        self.assertEqual(calc_download_sec(100.0, 'Homebrew', speed_mbps=100.0), 310)
+        self.assertEqual(calc_download_sec(100.0, 'Software Update', speed_mbps=100.0), 310)
+        self.assertEqual(calc_download_sec(100.0, 'macOS', speed_mbps=100.0), 1810)
+
+    def test_macos_floors_at_fallback(self):
+        """Verifies macOS calculated timeout floors at fallback when fallback exceeds calculated time."""
+        self.assertEqual(calc_download_sec(100.0, 'macOS', fallback=3600, speed_mbps=100.0), 3600)
+
+    def test_speed_cap_and_default_fallback(self):
+        """Verifies throughput caps at download-speed-max and speed_mbps=0.0 uses DEFAULTS['download-speed']."""
+        # 1000 MB capped at 200 Mbps (25 MB/s) -> 40s * 1.25 = 50s + 300s = 350s
+        self.assertEqual(calc_download_sec(1000.0, 'Homebrew', speed_mbps=1000.0), 350)
+        # 100 MB at default 5 Mbps (0.625 MB/s) -> 160s * 1.25 = 200s + 300s = 500s
+        self.assertEqual(calc_download_sec(100.0, 'App Store', speed_mbps=0.0), 500)
+
+    def test_zero_and_negative_size_returns_fallback(self):
+        """Verifies zero/negative sizes return fallback (and macOS floors at OS Base Overhead)."""
+        self.assertEqual(calc_download_sec(0.0, 'App Store'), 1800)
+        self.assertEqual(calc_download_sec(-5.0, 'Homebrew', fallback=900), 900)
+        self.assertEqual(calc_download_sec(0.0, 'Software Update', fallback=600), 600)
+        self.assertEqual(calc_download_sec(0.0, 'macOS', fallback=600), 1800)
+        self.assertEqual(calc_download_sec(0.0, 'macOS', fallback=2400), 2400)
 
 
 if __name__ == '__main__':
