@@ -9,10 +9,15 @@ from typing import Any
 from freshenmac import config, plist, util
 from freshenmac.boot import RebootState
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 
 PATTERN: dict[str, re.Pattern[str]] = {
     'Downloaded Ver':   re.compile(r"Download\w*:? +(?:macOS (?:[A-Za-z]+ ){0,3})?(?P<ver>\d+(?:[.-]\w+)+)(?![%\w.-])"),
+    'Full Installer':   re.compile(
+        r"^\*\s*Title:\s*(?P<title>[^,\n]+),\s*Version:\s*(?P<ver>\d+(?:\.\d+)+)"
+        r"(?:.*?Deferred:\s*(?P<deferred>\w+))?",
+        re.IGNORECASE | re.MULTILINE,
+    ),
     'Restart Required': re.compile(r"Action:\s*restart|\[restart\]|restart required|must restart", re.IGNORECASE),
     'SWU Label':        re.compile(r"^\* Label: (?P<label>.+)$", re.MULTILINE),
     'SWU Size':         re.compile(r"Size:\s*(?P<size>[0-9,]+(?:\.[0-9]+)?)\s*(?P<unit>[KkMGTP]i?B?)", re.IGNORECASE),
@@ -36,6 +41,7 @@ class SoftwareUpdate:
         reboot: RebootState | None = None,
         timeout: int = config.TIMEOUT['Software Update']['Default'],
         upgrade_macos: bool | None = None,
+        uptime_days: float = 0.0,
         user_password: str | None = None,
     ) -> None:
         self.arm_installed = arm_installed
@@ -44,6 +50,7 @@ class SoftwareUpdate:
         self.download_speed_mbps = float(download_speed_mbps)
         self.dry_run = dry_run
         self.log = logger or util.Logger(dry_run=self.dry_run)
+        self.needs_rerun_after_reboot = False
         self.os_ver: dict[str, util.Version | str] = {
             'Installed': util.parse_version(util.RunCMD(['sw_vers', '--productVersion']).strip()),
         }
@@ -53,7 +60,57 @@ class SoftwareUpdate:
         self.timeout = timeout
         self.updates_performed = False
         self.upgrade_macos = upgrade_macos
+        self.uptime_days = float(uptime_days)
         self.user_password = user_password
+
+    def _check_full_installers(self) -> None:
+        """
+        Cross-checks `softwareupdate --list-full-installers` when `softwareupdate --list` reports no macOS updates
+        and uptime exceeds 1 day.  If a newer non-deferred same-major macOS version exists (and none is staged),
+        logs it, requests a reboot to reset Software Update, and flags a one-shot post-reboot rerun.
+        """
+        comp = 'macOS'
+        if self.uptime_days <= 1.0:
+            return
+
+        installed_ver = self.os_ver['Installed']
+        if not isinstance(installed_ver, util.Version) or not installed_ver.parts:
+            return
+
+        if self.check_staged_reboot():
+            return
+
+        full_cmd = util.RunCMD(['softwareupdate', '--list-full-installers'], **self.cmd_options())
+        if not full_cmd:
+            return
+
+        installed_major = installed_ver.parts[0]
+        highest_ver: util.Version | None = None
+        highest_title = ''
+        for match in PATTERN['Full Installer'].finditer(full_cmd.std_all):
+            if (match.group('deferred') or '').strip().upper() == 'YES':
+                continue
+
+            ver = util.parse_version(match.group('ver').strip())
+            if ver.parts and ver.parts[0] == installed_major:
+                if highest_ver is None or ver > highest_ver:
+                    highest_ver = ver
+                    highest_title = match.group('title').strip()
+
+        if highest_ver is None or highest_ver <= installed_ver:
+            return
+
+        label = f"{highest_title} {highest_ver}".strip()
+        self.log.print_store(
+            f"[Notice] Newer macOS update '{label}' ({installed_ver} ─▷ {highest_ver}) is available via "
+            "full installers, but 'softwareupdate --list' did not report it.  "
+            "Requesting reboot to reset Software Update and re-run FreshenMac.",
+            comp,
+        )
+        if label not in self.summary['available'] and label not in self.summary['downloaded']:
+            self.summary['available'].append(label)
+        self.reboot.required.append(f"macOS update: {installed_ver} ─▷ {highest_ver}")
+        self.needs_rerun_after_reboot = True
 
     def _parse_a_label(self, a_label: str) -> None:
         if a_label.lower().startswith('macos'):
@@ -417,10 +474,13 @@ class SoftwareUpdate:
 
             labels = PATTERN['SWU Label'].findall(self.softwareupdate_list.std_all)
             if not labels:
+                self._check_full_installers()
                 return False
 
             for i in self._resolve_macos_labels(labels):
                 self._parse_a_label(i)
+            if not any(label.lower().startswith('macos') for label in labels):
+                self._check_full_installers()
         except KeyboardInterrupt:
             self.log.print_store("\n[Skipped] User canceled macOS software update.", comp)
 

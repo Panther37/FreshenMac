@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Please wrap at 120 characters.
 
+## [2.5.0] - 2026-12-26
+
+### Added
+- Added `SoftwareUpdate._check_full_installers()` (`src/freshenmac/softwareupdate.py`) to cross-check
+  `softwareupdate --list-full-installers` when `softwareupdate --list` reports no macOS updates and uptime exceeds
+  1 day.  When a newer non-deferred same-major macOS version exists (and none is staged), FreshenMac logs it under
+  `summary['available']`, requests a reboot to reset Software Update, and schedules a one-shot post-reboot run in
+  `MacOS.check_and_reboot()` (`src/freshenmac/computer.py`) with `Pending Reboot` wording in `print_summary()`.
+
+### Changed
+- Moved `FreshenMac.log` from `/Library/Logs/FreshenMac.log` to Homebrew's `var/log` directory
+  (`/opt/homebrew/var/log/FreshenMac.log` on Apple Silicon, `/usr/local/var/log/FreshenMac.log` on Intel, with
+  `~/Library/Logs/FreshenMac.log` fallback) so macOS updates no longer wipe persistent logs.  Replaced
+  `PATHS['Log']['System']` with `arm64`/`x86_64` (`src/freshenmac/config.py`), added `util.get_system_log_file()`
+  (`src/freshenmac/util.py`), updated `LaunchAgent._install_privileged()` (`src/freshenmac/plist.py`) to create and
+  `chmod 755` `var/log` with `root:admin 0664` on `FreshenMac.log`, updated `LaunchAgent.logs_need_install` and
+  `check_and_install()` to verify and auto-repair `var/log` and `FreshenMac.log` (skipping noisy unattended reinstalls
+  when `var/log` is already writable), and refreshed `Logger.target` in `perform_updates()` (`src/freshenmac/main.py`,
+  resolves [#34]).
+
+### Fixed
+- Added `activate: bool = True` to `StartupRun.schedule()` and `console_user` home-directory resolution to `StartupRun`
+  (`src/freshenmac/plist.py`, with best-effort `chown` when running as root), updating post-reboot reruns
+  (`src/freshenmac/computer.py`), startup cleanup (`src/freshenmac/main.py`), and deferred App Store updates
+  (`src/freshenmac/mas.py`) to pass `activate=False` so `RunAtLoad` plists target the right user and wait for login.
+- Allowed explicit user-confirmed restarts (`Restart Now` / `Restart in 5 Min`) to proceed on Apple Silicon Macs with
+  FileVault in `Reboot` (`src/freshenmac/boot.py`), while unattended and idle reboots still avoid stranding FileVault
+  systems at pre-boot.
+- Updated `LaunchAgent.python_bin` and `LaunchAgent.target_script` (`src/freshenmac/plist.py`) to prefer
+  `/opt/homebrew/bin` on Apple Silicon (including Rosetta 2) and `/usr/local/bin` on Intel, and added a notice in
+  `HomeBrew.update()` (`src/freshenmac/homebrew.py`) when the shell `PATH` resolves `brew` to a mismatched
+  architecture.
+
 ## [2.4.0] - 2026-12-24
 
 ### Added
@@ -27,7 +60,7 @@ Please wrap at 120 characters.
   macOS major version to stage only the smallest same-major update when available, skips major macOS upgrades unless
   `allow_macos_upgrade` is enabled (logging available upgrade options and listing them under `summary['available']`),
   and parses target versions per label via `get_update_version()` instead of matching only the first `macOS` title in
-  `softwareupdate --list` (resolves [#36]).
+  `softwareupdate --list` ([#37], resolves [#36]).
 
 ## [2.3.0] - 2026-12-23
 
@@ -389,6 +422,7 @@ Please wrap at 120 characters.
 ### Added
 - Initial release.
 
+[2.5.0]: https://github.com/Panther37/FreshenMac/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/Panther37/FreshenMac/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/Panther37/FreshenMac/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Panther37/FreshenMac/compare/v2.2.0...v2.2.1
@@ -405,8 +439,10 @@ Please wrap at 120 characters.
 [1.1.1]: https://github.com/Panther37/FreshenMac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Panther37/FreshenMac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Panther37/FreshenMac/releases/tag/v1.0.0
+[#37]: https://github.com/Panther37/FreshenMac/pull/37
 [#36]: https://github.com/Panther37/FreshenMac/issues/36
 [#35]: https://github.com/Panther37/FreshenMac/pull/35
+[#34]: https://github.com/Panther37/FreshenMac/issues/34
 [#33]: https://github.com/Panther37/FreshenMac/issues/33
 [#32]: https://github.com/Panther37/FreshenMac/pull/32
 [#31]: https://github.com/Panther37/FreshenMac/issues/31

@@ -16,7 +16,7 @@ from freshenmac.config import APP_INFO, DEFAULTS, TIMEOUT
 from freshenmac.util import Logger, RunCMD, Version, calc_download_sec, parse_version
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 NEW_INSTALL = 'New Install'
 PATTERN: dict[str, re.Pattern[str]] = {
     'Content Length': re.compile(r"content-length:\s*(?P<length>\d+)", re.IGNORECASE),
@@ -1088,6 +1088,14 @@ class HomeBrew:
         if self.dry_run:
             self._log_dry_run()
             return False
+
+        shell_brew = shutil.which('brew')
+        if shell_brew and Path(shell_brew) != self.brew_path:
+            arch_name = 'Apple Silicon' if self.is_arm else 'Intel'
+            self.log(
+                f"[Notice] Shell PATH resolves 'brew' to '{shell_brew}', but this {arch_name} Mac uses "
+                f"'{self.brew_path}'.  Check ~/.zprofile for 'brew shellenv' ordering.",
+            )
 
         start_snapshot = self.snapshot_installed()
         self._update_metadata()

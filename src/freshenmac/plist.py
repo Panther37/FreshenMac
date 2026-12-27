@@ -3,6 +3,7 @@ from __future__ import annotations
 import grp
 import itertools
 import json
+import platform
 import plistlib
 import pwd
 import shutil
@@ -10,13 +11,13 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cached_property
-from os import W_OK, access, getuid
+from os import W_OK, access, chown, getuid
 from pathlib import Path
 from typing import Any, ClassVar
 
 from freshenmac import config, util
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 
 
 @dataclass
@@ -211,6 +212,7 @@ class LaunchAgent(util.PrivilegedCMD):
 
         sudoers_cmds, tmp_sudoers = self._prepare_sudoers_commands()
         stdout_log, stderr_log = self.log_files
+        sys_log = util.get_system_log_file()
 
         commands = [
             f"mkdir -p '{self.launch_agents_dir}'",
@@ -221,9 +223,11 @@ class LaunchAgent(util.PrivilegedCMD):
             f"touch '{stdout_log}' '{stderr_log}'",
             f"chown root:localaccounts '{stdout_log}' '{stderr_log}'",
             f"chmod 664 '{stdout_log}' '{stderr_log}'",
-            f"touch '{config.PATHS['Log']['System']}'",
-            f"chown root:admin '{config.PATHS['Log']['System']}'",
-            f"chmod 664 '{config.PATHS['Log']['System']}'",
+            f"mkdir -p '{sys_log.parent}'",
+            f"chmod 755 '{sys_log.parent}'",
+            f"touch '{sys_log}'",
+            f"chown root:admin '{sys_log}'",
+            f"chmod 664 '{sys_log}'",
         ]
         items = [f"  - Agent: {self.target_plist}"]
         if sudoers_cmds:
@@ -290,6 +294,30 @@ class LaunchAgent(util.PrivilegedCMD):
             self.log.print_store(f"Removed {self.sudoers}", 'LaunchAgent')
         return removed
 
+    @staticmethod
+    def _sys_log_needs_install() -> bool:
+        """Returns True if Homebrew var/log or FreshenMac.log is missing or has incorrect permissions."""
+        sys_log = util.get_system_log_file()
+        if not sys_log.parent.is_dir() or (sys_log.parent.stat().st_mode & 0o755) != 0o755:
+            return True
+
+        if not sys_log.is_file():
+            return True
+
+        try:
+            admin_gid = grp.getgrnam('admin').gr_gid
+        except KeyError:
+            admin_gid = None
+
+        sys_stat = sys_log.stat()
+        if (sys_stat.st_mode & 0o777) != 0o664:
+            return True
+
+        if admin_gid is not None and (sys_stat.st_uid != 0 or sys_stat.st_gid != admin_gid):
+            return True
+
+        return False
+
     def activate(self) -> bool:
         """Bootstraps or loads the launchd agent."""
         if self.dry_run:
@@ -352,7 +380,16 @@ class LaunchAgent(util.PrivilegedCMD):
         """Verifies LaunchAgent installation, activating if needed."""
         needs_install = self.plist_needs_install
         if not needs_install and self.logs_need_install:
-            logs_writable = all(x.is_file() and access(x, W_OK) for x in self.log_files)
+            agent_logs_writable = all(x.is_file() and access(x, W_OK) for x in self.log_files)
+            if self.log_dir == Path('/Library/Logs'):
+                sys_log = util.get_system_log_file()
+                sys_log_writable = (
+                    (sys_log.is_file() and access(sys_log, W_OK))
+                    or (not sys_log.exists() and access(sys_log.parent, W_OK))
+                )
+                logs_writable = agent_logs_writable and sys_log_writable
+            else:
+                logs_writable = agent_logs_writable
             can_elevate = getuid() == 0 or util.is_interactive() or util.RunCMD.can_sudo(validate=True)
             needs_install = (not logs_writable) or can_elevate
 
@@ -437,12 +474,13 @@ class LaunchAgent(util.PrivilegedCMD):
 
     @property
     def logs_need_install(self) -> bool:
-        """Checks if LaunchAgent stdout/stderr log files are missing or have incorrect permissions."""
+        """Checks if LaunchAgent stdout/stderr logs or the Homebrew system log are missing or misconfigured."""
         if not all(x.is_file() for x in self.log_files):
             return True
 
+        is_system_agent = self.log_dir == Path('/Library/Logs')
         try:
-            localaccounts_gid = grp.getgrnam('localaccounts').gr_gid if self.log_dir == Path('/Library/Logs') else None
+            localaccounts_gid = grp.getgrnam('localaccounts').gr_gid if is_system_agent else None
         except KeyError:
             localaccounts_gid = None
 
@@ -453,6 +491,9 @@ class LaunchAgent(util.PrivilegedCMD):
 
             if localaccounts_gid is not None and (stat.st_uid != 0 or stat.st_gid != localaccounts_gid):
                 return True
+
+        if is_system_agent:
+            return self._sys_log_needs_install()
 
         return False
 
@@ -470,11 +511,16 @@ class LaunchAgent(util.PrivilegedCMD):
 
     @cached_property
     def python_bin(self) -> str:
-        """Locates the Python 3 binary for LaunchAgent ProgramArguments."""
-        if Path('/usr/local/bin/python3').is_file():
-            return '/usr/local/bin/python3'
+        """Locates the architecture-appropriate Python 3 binary for LaunchAgent ProgramArguments."""
+        candidates = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3']
+        if platform.machine() != 'arm64' and not Path('/opt/homebrew/bin/brew').is_file():
+            candidates.reverse()
 
-        return sys.executable or '/usr/local/bin/python3'
+        for candidate in candidates:
+            if Path(candidate).is_file():
+                return candidate
+
+        return sys.executable or candidates[0]
 
     def remove_script(self) -> bool:
         """Unloads the service and deletes the plist file."""
@@ -545,11 +591,15 @@ class LaunchAgent(util.PrivilegedCMD):
         if isinstance(targets, Path):
             return targets
 
-        for candidate in targets:
+        candidates = list(targets)
+        if platform.machine() != 'arm64' and not Path('/opt/homebrew/bin/brew').is_file():
+            candidates.reverse()
+
+        for candidate in candidates:
             if candidate.is_file():
                 return candidate
 
-        for candidate in targets:
+        for candidate in candidates:
             if candidate.parent.is_dir():
                 return candidate
 
@@ -778,6 +828,7 @@ class StartupRun:
         debug_vars: dict[str, int] | None = None,
         logger: Any | None = None,
         *,
+        console_user: str | None = None,
         delay: int = 0,
         dry_run: bool = False,
         extra_args: list[str] | None = None,
@@ -789,19 +840,21 @@ class StartupRun:
         if delay < 0:
             raise ValueError(f"StartupRun delay must be non-negative (got {delay})")
 
+        self.console_user = console_user
         self.debug_vars = debug_vars or {'debug': 0, 'debug_limit': 0}
         self.delay = delay
         self.dry_run = dry_run
         self.label = label
         self.log = logger or util.Logger(dry_run=self.dry_run)
+        user_home = self._resolve_user_home(console_user)
         self.agent = LaunchAgent(
             debug_vars=self.debug_vars,
             label=self.label,
             logger=self.log,
             dry_run=self.dry_run,
             extra_args=extra_args,
-            launch_agents_dir=launch_agents_dir or (Path.home() / 'Library/LaunchAgents'),
-            log_dir=log_dir or (Path.home() / 'Library/Logs'),
+            launch_agents_dir=launch_agents_dir or (user_home / 'Library/LaunchAgents'),
+            log_dir=log_dir or (user_home / 'Library/Logs'),
             run_at_load=(self.delay == 0),
         )
         if self.delay > 0:
@@ -816,6 +869,21 @@ class StartupRun:
             )
         if target_plist is not None:
             self.agent.target_plist = target_plist
+
+    @staticmethod
+    def _resolve_user_home(console_user: str | None = None) -> Path:
+        """Returns console_user's home directory when running as root or when writable, else Path.home()."""
+        user = console_user or (util.TortimerCreds.get_console_user() if getuid() == 0 else '')
+        if user:
+            try:
+                home = Path(pwd.getpwnam(user).pw_dir)
+                if getuid() == 0 or home == Path.home() or access(home / 'Library/LaunchAgents', W_OK):
+                    return home
+
+            except KeyError:
+                pass  # Console user not in pwd database; fall back to Path.home()
+
+        return Path.home()
 
     @property
     def launch_agents_dir(self) -> Path:
@@ -835,9 +903,24 @@ class StartupRun:
     def log_dir(self, val: Path) -> None:
         self.agent.log_dir = val
 
-    def schedule(self) -> bool:
-        """Creates and activates the one-shot LaunchAgent to rerun FreshenMac on next login."""
-        return self.agent.install(privileged=False) and self.agent.activate()
+    def schedule(self, *, activate: bool = True) -> bool:
+        """
+        Creates the one-shot LaunchAgent plist to rerun FreshenMac.
+        When activate=True (default), bootstraps it immediately with launchctl (used for --unattended).
+        When activate=False, installs the RunAtLoad plist without bootstrapping so launchd triggers it
+        automatically on the next login/reboot rather than immediately.
+        """
+        if not self.agent.install(privileged=False):
+            return False
+
+        if not self.dry_run and getuid() == 0 and self.console_user:
+            try:
+                user_record = pwd.getpwnam(self.console_user)
+                chown(self.target_plist, user_record.pw_uid, user_record.pw_gid)
+            except (KeyError, OSError):
+                pass  # Best-effort ownership sync when running as root
+
+        return self.agent.activate() if activate else True
 
     @property
     def target_plist(self) -> Path:
@@ -855,15 +938,14 @@ def get_download_speed(speed_mbps: float = 0.0, *, prefs: dict[str, Any] | None 
         return float(speed_mbps)
 
     source = load_preferences() if prefs is None else prefs
-    raw = source.get('download-speed')
-    if raw is not None:
-        try:
-            speed = float(raw)
-            if speed > 0:
-                return speed
+    raw_speed = source.get('download-speed')
+    try:
+        speed = float(raw_speed or -1)
+        if speed > 0:
+            return speed
 
-        except (TypeError, ValueError):
-            pass  # Fall back to configured default for non-numeric or empty preference values
+    except (TypeError, ValueError):
+        pass  # Fall back to configured default for non-numeric or empty preference values
 
     return float(config.DEFAULTS['download-speed'])
 

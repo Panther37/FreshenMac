@@ -11,7 +11,7 @@ APP_INFO: dict[str, str] = {
     'Description': 'Updates macOS operating system, App store, and homebrew',
     'Email':       'matt@panther37.com',
     'Name':        'FreshenMac',
-    'Version':     '2.4.0',
+    'Version':     '2.5.0',
 }
 
 # Debug & Execution Limits
@@ -32,7 +32,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Module build number
-FILE_BUILD = 20261223
+FILE_BUILD = 20261226
 
 # Idle Thresholds (seconds)
 IDLE_THRESHOLD: dict[str, int] = {
@@ -45,8 +45,9 @@ IDLE_THRESHOLD['Seconds'] = IDLE_THRESHOLD['Minutes'] * 60
 # Filesystem Paths
 PATHS: dict[str, dict[str, Any]] = {
     'Log':    {
-        'System': Path(f"/Library/Logs/{APP_INFO['Name']}.log"),
+        'arm64':  Path(f"/opt/homebrew/var/log/{APP_INFO['Name']}.log"),
         'User':   Path.home() / 'Library/Logs' / f"{APP_INFO['Name']}.log",
+        'x86_64': Path(f"/usr/local/var/log/{APP_INFO['Name']}.log"),
     },
     'Prefs':  {
         'Default': Path(f"/Library/Preferences/{DEFAULTS['plist']}.plist"),

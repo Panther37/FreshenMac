@@ -4,6 +4,7 @@ import getpass
 import io
 import json
 import os
+import platform
 import pwd
 import re
 import subprocess
@@ -23,7 +24,7 @@ from typing import Any, ClassVar, IO, Literal
 
 from freshenmac import config
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 PATTERN: dict[str, re.Pattern[str]] = {
     'Word': re.compile(r"\w+"),
 }
@@ -1033,9 +1034,8 @@ def calc_download_sec(
 
 
 def get_log_file() -> Path:
-    """Returns the writable FreshenMac log path (/Library/Logs or ~/Library/Logs)."""
-    sys_log = config.PATHS['Log']['System']
-    user_log = config.PATHS['Log']['User']
+    """Returns the writable FreshenMac log path (Homebrew var/log or ~/Library/Logs)."""
+    sys_log = get_system_log_file()
     if sys_log.exists():
         if os.access(sys_log, os.W_OK):
             return sys_log
@@ -1043,7 +1043,7 @@ def get_log_file() -> Path:
     elif os.access(sys_log.parent, os.W_OK):
         return sys_log
 
-    return user_log
+    return config.PATHS['Log']['User']
 
 
 def get_running_gui_apps(debug_vars: dict | None = None) -> set[str]:
@@ -1060,6 +1060,15 @@ def get_running_gui_apps(debug_vars: dict | None = None) -> set[str]:
         pass  # Fallback to empty set if System Events query fails
 
     return set()
+
+
+def get_system_log_file() -> Path:
+    """Returns the preferred Homebrew system log path for this Mac's architecture."""
+    default_path = config.PATHS['Log']['arm64']
+    a_path = config.PATHS['Log'].get(platform.machine())
+    if not a_path:
+        print(f"CPU type {platform.machine()} not in {list(config.PATHS['Log'])}.  Using {default_path}")
+    return a_path or default_path
 
 
 def is_app_running(
