@@ -12,7 +12,7 @@ from freshenmac.homebrew import HomeBrew
 from freshenmac.mas import AppStore
 from freshenmac.softwareupdate import SoftwareUpdate
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 
 PATTERN: dict[str, re.Pattern[str]] = {
     'Boot Time': re.compile(r"sec = (?P<epoch>\d+)"),
@@ -89,6 +89,7 @@ class MacOS:
         self.softwareupdate.arm_installed = self.arm_installed
         self.softwareupdate.dry_run = self.dry_run
         self.softwareupdate.timeout = self.timeout
+        self.softwareupdate.uptime_days = self.uptime_days
         if self.softwareupdate.update():
             self._updates_performed = True
             return True
@@ -165,6 +166,15 @@ class MacOS:
         self.check_reboot_status()
         if self.reboot.required or self.SUG_REBOOT_STR in self.reboot.suggested:
             self.log.print_store(f"Reboot {'required' if self.reboot.required else 'suggested'}", 'Reboot')
+            if self.softwareupdate.needs_rerun_after_reboot:
+                a_startup = plist.StartupRun(
+                    console_user=self.console_user,
+                    debug_vars=self.debug_vars,
+                    dry_run=self.dry_run,
+                    logger=self.log,
+                )
+                if not a_startup.schedule(activate=False):
+                    self.log.print_store('Failed to schedule post-reboot FreshenMac run.', 'Reboot')
             rebooter = Reboot(self, debug_vars=self.debug_vars, dry_run=self.dry_run, logger=self.log)
             rebooter.start_reboot(self.reboot)
         else:
@@ -262,7 +272,10 @@ class MacOS:
             for dl in self.softwareupdate.summary['downloaded']:
                 summary_lines.append(f"  ✔︎ [Staged] {dl}")
             for label in self.softwareupdate.summary['available']:
-                summary_lines.append(f"  ⬆ [Available] {label} — install via System Settings")
+                if self.softwareupdate.needs_rerun_after_reboot:
+                    summary_lines.append(f"  ↻ [Pending Reboot] {label} — rebooting to reset Software Update")
+                else:
+                    summary_lines.append(f"  ⬆ [Available] {label} — install via System Settings")
 
         has_os_update = (
             any('macos' in x.lower() for x in self.softwareupdate.summary.get('downloaded', []))
@@ -302,6 +315,7 @@ class MacOS:
             reboot=self.reboot,
             timeout=self.timeout,
             upgrade_macos=self.prefs.get('upgrade-macos'),
+            uptime_days=self.uptime_days,
             user_password=self.user_password,
         )
 

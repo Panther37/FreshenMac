@@ -9,7 +9,7 @@ from typing import Any
 from freshenmac import boot, config, plist, util
 from freshenmac.xcode import Xcode
 
-FILE_BUILD = 20261224
+FILE_BUILD = 20261226
 PATTERN: dict[str, re.Pattern[str]] = {
     'Mas Size':   re.compile(r"Size\s+.*?([0-9,]+(?:\.[0-9]+)?)\s*(GB|MB|KB)", re.IGNORECASE),
     'Mas Update': re.compile(r"^\s*(?P<id>\d+)\s+(?P<name>.+?)\s+(?P<vers>\([^)]+\))"),
@@ -181,8 +181,7 @@ class AppStore:
                 updatable_apps.append((app_id, app_name, version_info))
 
         if has_running_app:
-            # # TODO: App is running and cannot update, schedule to try again after next reboot
-            if not plist.StartupRun(dry_run=self.dry_run, logger=self.log).schedule():
+            if not plist.StartupRun(dry_run=self.dry_run, logger=self.log).schedule(activate=False):
                 self.log.print_store("Failed to schedule deferred App Store updates.", comp)
 
         if not updatable_apps:

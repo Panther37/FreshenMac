@@ -1016,6 +1016,33 @@ class TestHomeBrew(unittest.TestCase):
             update_calls = [c for c in executed_cmds if all(['update' in c, '--force' in c])]
             self.assertEqual(len(update_calls), 2)
 
+    def test_update_warns_on_mismatched_shell_brew(self):
+        """Verifies update logs a notice when shell PATH resolves brew to a mismatched architecture."""
+        brew = HomeBrew(is_arm=True, dry_run=False)
+        brew.__dict__['brew_path'] = Path('/opt/homebrew/bin/brew')
+        logged: list[str] = []
+
+        with patch(
+            'freshenmac.homebrew.shutil.which', return_value='/usr/local/bin/brew',
+        ), patch.object(
+            brew, 'snapshot_installed', return_value={},
+        ), patch.object(
+            brew, '_update_metadata',
+        ), patch.object(
+            brew, '_inspect_outdated', return_value=BrewOutdated(success=True),
+        ), patch.object(
+            brew, '_cleanup_homebrew',
+        ), patch.object(
+            brew, '_finalize_summary',
+        ), patch.object(
+            brew, 'log', side_effect=logged.append,
+        ):
+            brew.update()
+
+        self.assertTrue(
+            any("Shell PATH resolves 'brew' to '/usr/local/bin/brew'" in msg for msg in logged),
+        )
+
     def test_upgrade_cmake_formulae(self):
         """Verifies _upgrade_cmake_formulae checks license agreement and upgrades packages."""
         # Arrange

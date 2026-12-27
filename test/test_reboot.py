@@ -714,6 +714,44 @@ class TestReboot(unittest.TestCase):
             )
             mock_clear.assert_not_called()
 
+    def test_graceful_restart_user_confirmed_allows_filevault_apple_silicon(self):
+        """Verifies explicit user confirmation allows Apple Silicon FileVault restart without staged OS update."""
+        self.reboot.dry_run = False
+        with patch.object(
+            MacOS, 'filevault_enabled', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'supports_authrestart', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            MacOS, 'arm_installed', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            MacOS, 'pending_os_update', new_callable=PropertyMock, return_value='',
+        ), patch.object(
+            self.reboot, 'reopen_apps_on_login', return_value=True,
+        ), patch(
+            'freshenmac.boot.util.RunAppleScript',
+        ) as mock_ascript:
+            # Unconfirmed (idle/automatic) restart must leave Mac ON
+            self.reboot.user_confirmed_restart = False
+            self.assertFalse(self.reboot.graceful_restart())
+            mock_ascript.assert_not_called()
+
+            # Explicit click on 'Restart Now' sets user_confirmed_restart and permits restart
+            with patch.object(MacOS, 'is_idle', new_callable=PropertyMock, return_value=False), patch.object(
+                self.reboot, 'play_chime',
+            ), patch(
+                'freshenmac.boot.util.RunAppleScript.dialog',
+                return_value=make_cmd(stdout='button returned:Restart Now'),
+            ):
+                self.assertEqual(self.reboot.prompt_initial(), 'now')
+                self.assertTrue(self.reboot.user_confirmed_restart)
+
+            mock_ascript.return_value = make_cmd(stdout='')
+            self.assertTrue(self.reboot.graceful_restart())
+            self.assertEqual(
+                mock_ascript.call_args_list[-1][0][0],
+                'tell application "System Events" to restart with state saving preference',
+            )
+
     def test_keep_awake_ignores_and_restores_sighup(self):
         """Verifies keep_awake ignores SIGHUP while active and restores the previous handler on exit."""
         self.reboot.dry_run = True

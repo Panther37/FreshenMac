@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from freshenmac.computer import MacOS
 
 DELAY_REBOOT_SECONDS = 5 * 60
-FILE_BUILD = 20261221
+FILE_BUILD = 20261226
 
 
 @dataclass
@@ -81,6 +81,7 @@ class Reboot:
         self.logger = logger or util.Logger(dry_run=self.dry_run, log_file=self.log_file)
         self.logger.component = 'Reboot'
         self.reboot = getattr(self.computer, 'reboot', RebootState())
+        self.user_confirmed_restart = False
 
     def _can_restart_with_filevault(self, has_os_update: bool = False) -> bool:
         """
@@ -88,6 +89,9 @@ class Reboot:
         before modifying or closing any open applications.
         """
         if not self.computer.filevault_enabled:
+            return True
+
+        if self.user_confirmed_restart:
             return True
 
         if self.computer.supports_authrestart:
@@ -384,7 +388,8 @@ class Reboot:
 
         # 3. Prime FileVault authrestart right before restarting without spawning shutdown
         if self.computer.filevault_enabled and self.computer.supports_authrestart:
-            if not self.attempt_authrestart():
+            authrestart_primed = self.attempt_authrestart()
+            if not authrestart_primed and not self.user_confirmed_restart:
                 self.log(
                     'FileVault is active and authrestart credentials unavailable.  '
                     'Leaving computer ON to avoid unauthenticated pre-boot timeout and shutdown.',
@@ -578,10 +583,12 @@ class Reboot:
         )
         if 'button returned:Restart Now' in dialog_cmd:
             self.log("User clicked 'Restart Now'.")
+            self.user_confirmed_restart = True
             return 'now'
 
         if 'button returned:Restart in 5 Min' in dialog_cmd:
             self.log("User clicked 'Restart in 5 Min'.")
+            self.user_confirmed_restart = True
             return 'delay'
 
         if 'button returned:Snooze' in dialog_cmd:

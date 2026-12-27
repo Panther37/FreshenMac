@@ -14,7 +14,7 @@ from typing import Any
 from freshenmac import computer, plist, util
 from freshenmac.config import APP_INFO, DEFAULTS
 
-FILE_BUILD = 20261223
+FILE_BUILD = 20261226
 REBOOT_STR = {
     'Default': ['DEFAULT'],
     'Force':   ['FORCE', 'YES'],
@@ -134,12 +134,19 @@ def perform_updates(
         component='Main',
     )
 
-    if not plist.StartupRun(debug_vars=some_options.debug_vars, logger=logger).agent.remove_script():
+    if not plist.StartupRun(
+        debug_vars=some_options.debug_vars,
+        logger=logger,
+        console_user=console_user,
+    ).agent.remove_script():
         logger.print_store("Failed to clean up previous startup run.  Continuing anyway...", component='Main')
 
     # Check if ran with no flags (and not --standalone)
     if not some_options.standalone:
-        if not plist.LaunchAgent(debug_vars=some_options.debug_vars, logger=logger).check_and_install():
+        if plist.LaunchAgent(debug_vars=some_options.debug_vars, logger=logger).check_and_install():
+            if isinstance(logger, util.Logger) and logger.enabled:
+                logger.target = util.get_log_file()
+        else:
             logger.print_store('Failed to verify or install LaunchAgent.  Continuing anyway...', component='Main')
     mac = computer.MacOS(
         console_user=console_user,

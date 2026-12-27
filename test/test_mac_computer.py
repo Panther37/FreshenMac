@@ -77,6 +77,22 @@ class TestMacOS(unittest.TestCase):
         self.assertEqual(brew_inst.debug_vars, self.mac.debug_vars)
         self.assertEqual(brew_inst.download_speed_mbps, self.mac.download_speed)
 
+    def test_check_and_reboot_schedules_post_reboot_rerun(self):
+        """Verifies check_and_reboot installs a non-activated StartupRun plist when rerun is flagged."""
+        self.mac.softwareupdate.needs_rerun_after_reboot = True
+        self.mac.reboot.required = ['macOS update: 26.6 ─▷ 26.7.5']
+        with patch(
+            'freshenmac.computer.plist.StartupRun',
+        ) as mock_startup_cls, patch(
+            'freshenmac.computer.Reboot',
+        ) as mock_reboot_cls, patch(
+            'freshenmac.softwareupdate.SoftwareUpdate.check_staged_reboot', return_value=0,
+        ):
+            self.mac.check_and_reboot()
+
+            mock_startup_cls.return_value.schedule.assert_called_once_with(activate=False)
+            mock_reboot_cls.return_value.start_reboot.assert_called_once_with(self.mac.reboot)
+
     def test_check_reboot_status_suggested(self):
         """Verifies check_reboot_status flags suggested reboot when uptime exceeds threshold."""
         # Arrange: updates were performed and system uptime is 16 days
@@ -266,6 +282,21 @@ class TestMacOS(unittest.TestCase):
     def test_mas_timeout_default_is_1800(self):
         """Verifies mas_timeout defaults to 1800s to allow large App Store downloads."""
         self.assertEqual(self.mac.mas_timeout, 1800)
+
+    def test_print_summary_pending_reboot_wording(self):
+        """Verifies print_summary shows Pending Reboot wording for full-installer fallback updates."""
+        mac = MacOS(dry_run=True)
+        mac.softwareupdate.summary['available'] = ['macOS Tahoe 26.7.5']
+        mac.softwareupdate.needs_rerun_after_reboot = True
+        captured_summary: list[str] = []
+
+        with patch.object(mac.log, 'print_store', side_effect=lambda msg, comp='': captured_summary.append(msg)):
+            mac.print_summary()
+
+        summary_text = '\n'.join(captured_summary)
+        self.assertIn('↻ [Pending Reboot] macOS Tahoe 26.7.5 — rebooting to reset Software Update', summary_text)
+        self.assertNotIn('install via System Settings', summary_text)
+        self.assertNotIn('(up to date)', summary_text)
 
     def test_supports_authrestart(self):
         """Verifies supports_authrestart queries fdesetup supportsauthrestart via util.RunCMD."""

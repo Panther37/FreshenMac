@@ -17,6 +17,7 @@ from freshenmac.util import (
     Version,
     calc_download_sec,
     get_log_file,
+    get_system_log_file,
     parse_version,
 )
 
@@ -67,14 +68,41 @@ class TestLogging(unittest.TestCase):
             self.assertIn("Log write failed: Denied", mock_print.call_args[0][0])
 
     def test_get_log_file_system_and_user_fallbacks(self):
-        """Verifies get_log_file checks write permissions to system log before falling back to user log."""
-        # System log directory writable -> returns system log path
-        with patch('pathlib.Path.exists', return_value=False), patch('os.access', return_value=True):
-            self.assertEqual(get_log_file(), PATHS['Log']['System'])
+        """Verifies get_log_file checks the architecture's Homebrew log path before falling back to user log."""
+        # arm64 Homebrew log directory writable -> returns arm64 path
+        with patch(
+            'freshenmac.util.platform.machine', return_value='arm64',
+        ), patch(
+            'pathlib.Path.exists', return_value=False,
+        ), patch(
+            'os.access', return_value=True,
+        ):
+            self.assertEqual(get_log_file(), PATHS['Log']['arm64'])
+
+        # x86_64 Homebrew log directory writable -> returns x86_64 path
+        with patch(
+            'freshenmac.util.platform.machine', return_value='x86_64',
+        ), patch(
+            'pathlib.Path.exists', return_value=False,
+        ), patch(
+            'os.access', return_value=True,
+        ):
+            self.assertEqual(get_log_file(), PATHS['Log']['x86_64'])
 
         # System log directory not writable -> falls back to user log path
         with patch('pathlib.Path.exists', return_value=False), patch('os.access', return_value=False):
             self.assertEqual(get_log_file(), PATHS['Log']['User'])
+
+    def test_get_system_log_file_by_architecture(self):
+        """Verifies get_system_log_file resolves via platform.machine() and defaults to arm64."""
+        with patch('freshenmac.util.platform.machine', return_value='arm64'):
+            self.assertEqual(get_system_log_file(), PATHS['Log']['arm64'])
+
+        with patch('freshenmac.util.platform.machine', return_value='x86_64'):
+            self.assertEqual(get_system_log_file(), PATHS['Log']['x86_64'])
+
+        with patch('freshenmac.util.platform.machine', return_value='arm64e'):
+            self.assertEqual(get_system_log_file(), PATHS['Log']['arm64'])
 
     def test_line_append_returns_exception(self):
         """Verifies _line_append returns the caught Exception when write fails."""

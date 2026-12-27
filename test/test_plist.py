@@ -290,6 +290,36 @@ class TestLaunchAgent(unittest.TestCase):
             self.assertTrue(agent.check_and_install())
             mock_install.assert_not_called()
 
+    @patch('freshenmac.plist.util.RunCMD')
+    def test_check_and_install_skips_unprivileged_writable_sys_log_parent(self, mock_cmd):
+        """Verifies unattended runs skip reinstall when var/log is writable even if FreshenMac.log is missing."""
+        mock_cmd.can_sudo.return_value = False
+        agent = LaunchAgent(dry_run=False)
+        sys_log = Path('/opt/homebrew/var/log/FreshenMac.log')
+        with patch.object(
+            LaunchAgent, 'plist_needs_install', new_callable=PropertyMock, return_value=False,
+        ), patch.object(
+            LaunchAgent, 'logs_need_install', new_callable=PropertyMock, return_value=True,
+        ), patch.object(
+            LaunchAgent, 'is_active', new_callable=PropertyMock, return_value=True,
+        ), patch(
+            'freshenmac.plist.util.get_system_log_file', return_value=sys_log,
+        ), patch.object(
+            Path, 'is_file', autospec=True, side_effect=lambda p: p in agent.log_files,
+        ), patch.object(
+            Path, 'exists', autospec=True, side_effect=lambda p: p != sys_log,
+        ), patch(
+            'freshenmac.plist.access', return_value=True,
+        ), patch(
+            'freshenmac.plist.getuid', return_value=501,
+        ), patch(
+            'freshenmac.plist.util.is_interactive', return_value=False,
+        ), patch.object(
+            agent, 'install',
+        ) as mock_install:
+            self.assertTrue(agent.check_and_install())
+            mock_install.assert_not_called()
+
     @patch('freshenmac.plist.pwd.getpwnam')
     @patch('freshenmac.plist.util.TortimerCreds.get_console_user', return_value='matt')
     @patch('freshenmac.plist.getuid', return_value=0)
@@ -396,7 +426,12 @@ class TestLaunchAgent(unittest.TestCase):
     def test_install_privileged_log_permissions(self):
         """Verifies _install_privileged sets root:localaccounts 0664 on agent logs and root:admin 0664 on sys log."""
         agent = LaunchAgent(dry_run=False)
-        with patch.object(agent, 'run_privileged', return_value=True) as mock_run:
+        sys_log = Path('/opt/homebrew/var/log/FreshenMac.log')
+        with patch.object(
+            agent, 'run_privileged', return_value=True,
+        ) as mock_run, patch(
+            'freshenmac.plist.util.get_system_log_file', return_value=sys_log,
+        ):
             agent._install_privileged(b'<plist/>')
             called_cmd = mock_run.call_args[0][0]
             joined_cmd = ' '.join(called_cmd)
@@ -404,8 +439,11 @@ class TestLaunchAgent(unittest.TestCase):
             self.assertIn(f"chown root:localaccounts '{stdout_log}' '{stderr_log}'", joined_cmd)
             self.assertIn(f"chmod 664 '{stdout_log}' '{stderr_log}'", joined_cmd)
             self.assertNotIn('chmod 666', joined_cmd)
-            self.assertIn("chown root:admin '/Library/Logs/FreshenMac.log'", joined_cmd)
-            self.assertIn("chmod 664 '/Library/Logs/FreshenMac.log'", joined_cmd)
+            self.assertIn(f"mkdir -p '{sys_log.parent}'", joined_cmd)
+            self.assertIn(f"chmod 755 '{sys_log.parent}'", joined_cmd)
+            self.assertIn(f"touch '{sys_log}'", joined_cmd)
+            self.assertIn(f"chown root:admin '{sys_log}'", joined_cmd)
+            self.assertIn(f"chmod 664 '{sys_log}'", joined_cmd)
 
     @patch('freshenmac.plist.util.RunCMD')
     def test_is_active(self, mock_cmd):
@@ -483,32 +521,76 @@ class TestLaunchAgent(unittest.TestCase):
         )
 
     def test_logs_need_install(self):
-        """Verifies logs_need_install checks LaunchAgent log existence, ownership, and mode."""
+        """Verifies logs_need_install checks LaunchAgent logs and Homebrew system log existence, ownership, and mode."""
         agent = LaunchAgent(dry_run=True)
+        sys_log = Path('/opt/homebrew/var/log/FreshenMac.log')
+        gids = {'localaccounts': 61, 'admin': 80}
+        agent_stat = MagicMock(st_uid=0, st_gid=61, st_mode=0o100664)
+        sys_dir_stat = MagicMock(st_mode=0o040755)
+        sys_stat = MagicMock(st_uid=0, st_gid=80, st_mode=0o100664)
+        existing_files = {*agent.log_files, sys_log}
+        dir_exists = True
 
-        # Missing log file requires install
-        with patch.object(Path, 'is_file', return_value=False):
-            self.assertTrue(agent.logs_need_install)
+        def fake_stat(p):
+            if p == sys_log.parent:
+                return sys_dir_stat
+            if p == sys_log:
+                return sys_stat
+            return agent_stat
 
-        # System logs matching root:localaccounts and 0664 -> does not need install
-        mock_grp = MagicMock(gr_gid=61)
-        mock_stat_res = MagicMock(st_uid=0, st_gid=61, st_mode=0o100664)
-        with patch.object(
-            Path, 'is_file', return_value=True,
+        with patch(
+            'freshenmac.plist.util.get_system_log_file', return_value=sys_log,
         ), patch.object(
-            Path, 'stat', return_value=mock_stat_res,
+            Path, 'is_file', autospec=True, side_effect=lambda p: p in existing_files,
+        ), patch.object(
+            Path, 'is_dir', autospec=True, side_effect=lambda p: dir_exists if p == sys_log.parent else False,
+        ), patch.object(
+            Path, 'stat', autospec=True, side_effect=fake_stat,
         ), patch(
-            'freshenmac.plist.grp.getgrnam', return_value=mock_grp,
+            'freshenmac.plist.grp.getgrnam', side_effect=lambda name: MagicMock(gr_gid=gids[name]),
         ):
+            # All logs and var/log directory match expected ownership/modes
             self.assertFalse(agent.logs_need_install)
 
-            # Wrong group requires fix
-            mock_stat_res.st_gid = 0
+            # Missing stdout/stderr log file requires install
+            existing_files.remove(agent.log_files[0])
             self.assertTrue(agent.logs_need_install)
+            existing_files.add(agent.log_files[0])
 
-            # Wrong mode (e.g. world-writable 0666 or 0644) requires fix
-            mock_stat_res.st_gid = 61
-            mock_stat_res.st_mode = 0o100666
+            # Wrong group on stdout/stderr requires fix
+            agent_stat.st_gid = 0
+            self.assertTrue(agent.logs_need_install)
+            agent_stat.st_gid = 61
+
+            # Wrong mode on stdout/stderr (e.g. world-writable 0666) requires fix
+            agent_stat.st_mode = 0o100666
+            self.assertTrue(agent.logs_need_install)
+            agent_stat.st_mode = 0o100664
+
+            # Missing Homebrew system log requires install
+            existing_files.remove(sys_log)
+            self.assertTrue(agent.logs_need_install)
+            existing_files.add(sys_log)
+
+            # Non-traversable var/log directory (0744) requires fix
+            sys_dir_stat.st_mode = 0o040744
+            self.assertTrue(agent.logs_need_install)
+            sys_dir_stat.st_mode = 0o040775
+            self.assertFalse(agent.logs_need_install)
+            sys_dir_stat.st_mode = 0o040755
+
+            # Missing var/log directory requires install
+            dir_exists = False
+            self.assertTrue(agent.logs_need_install)
+            dir_exists = True
+
+            # Wrong group on system log requires fix
+            sys_stat.st_gid = 20
+            self.assertTrue(agent.logs_need_install)
+            sys_stat.st_gid = 80
+
+            # Wrong mode on system log requires fix
+            sys_stat.st_mode = 0o100644
             self.assertTrue(agent.logs_need_install)
 
     def test_plist_needs_install(self):
@@ -546,11 +628,36 @@ class TestLaunchAgent(unittest.TestCase):
             self.assertTrue(agent.plist_needs_install)
 
     def test_python_bin(self):
-        """Verifies python_bin returns executable python path string."""
-        agent = LaunchAgent(dry_run=True)
-        py_bin = agent.python_bin
-        self.assertIsInstance(py_bin, str)
-        self.assertTrue('python' in py_bin)
+        """Verifies python_bin prefers /opt/homebrew on Apple Silicon/Rosetta and /usr/local on Intel."""
+        both_py = {Path('/opt/homebrew/bin/python3'), Path('/usr/local/bin/python3')}
+
+        # Apple Silicon native -> /opt/homebrew/bin/python3
+        agent_arm = LaunchAgent(dry_run=True)
+        with patch(
+            'freshenmac.plist.platform.machine', return_value='arm64',
+        ), patch.object(
+            Path, 'is_file', autospec=True, side_effect=lambda p: p in both_py,
+        ):
+            self.assertEqual(agent_arm.python_bin, '/opt/homebrew/bin/python3')
+
+        # Rosetta (x86_64) with /opt/homebrew/bin/brew present -> /opt/homebrew/bin/python3
+        agent_rosetta = LaunchAgent(dry_run=True)
+        with patch(
+            'freshenmac.plist.platform.machine', return_value='x86_64',
+        ), patch.object(
+            Path, 'is_file', autospec=True,
+            side_effect=lambda p: p in (*both_py, Path('/opt/homebrew/bin/brew')),
+        ):
+            self.assertEqual(agent_rosetta.python_bin, '/opt/homebrew/bin/python3')
+
+        # Intel (x86_64) without /opt/homebrew/bin/brew -> /usr/local/bin/python3
+        agent_intel = LaunchAgent(dry_run=True)
+        with patch(
+            'freshenmac.plist.platform.machine', return_value='x86_64',
+        ), patch.object(
+            Path, 'is_file', autospec=True, side_effect=lambda p: p in both_py,
+        ):
+            self.assertEqual(agent_intel.python_bin, '/usr/local/bin/python3')
 
     def test_remove_script(self):
         """Verifies remove_script unloads active service and deletes target plist."""
@@ -823,6 +930,18 @@ class TestStartupRun(unittest.TestCase):
         agent.target_plist = Path('/nonexistent/path/runonce.plist')
         self.assertTrue(agent.agent.remove_script())
 
+    def test_resolve_user_home_uses_console_user_when_root(self):
+        """Verifies StartupRun targets console_user's LaunchAgents when running as root."""
+        mock_pw = MagicMock(pw_dir='/Users/snowy')
+        with patch(
+            'freshenmac.plist.getuid', return_value=0,
+        ), patch(
+            'freshenmac.plist.pwd.getpwnam', return_value=mock_pw,
+        ):
+            startup = StartupRun(console_user='snowy', dry_run=True)
+            self.assertEqual(startup.launch_agents_dir, Path('/Users/snowy/Library/LaunchAgents'))
+            self.assertEqual(startup.log_dir, Path('/Users/snowy/Library/Logs'))
+
     def test_schedule_and_remove(self):
         """Verifies schedule creates RunAtLoad plist and remove_script deletes it."""
         agent = StartupRun(dry_run=False)
@@ -881,6 +1000,30 @@ class TestStartupRun(unittest.TestCase):
         agent = StartupRun(dry_run=False)
         with patch('freshenmac.plist.write_file', side_effect=PermissionError("denied")):
             self.assertFalse(agent.schedule())
+
+    def test_schedule_without_activate(self):
+        """Verifies schedule(activate=False) writes the RunAtLoad plist without bootstrapping immediately."""
+        agent = StartupRun(dry_run=False)
+        agent.launch_agents_dir = Path('/fake/LaunchAgents')
+        agent.log_dir = Path('/fake/Logs')
+        agent.target_plist = agent.launch_agents_dir / f"{agent.label}.plist"
+        stored: dict[Path, bytes] = {}
+
+        def fake_write(a_path: Path, data: bytes, mode: int = 0o644) -> None:
+            stored[a_path] = data
+
+        with patch(
+            'freshenmac.plist.write_file', side_effect=fake_write,
+        ), patch.object(
+            agent.agent, '_init_log_files',
+        ), patch.object(
+            agent.agent, 'activate',
+        ) as mock_activate:
+            self.assertTrue(agent.schedule(activate=False))
+            self.assertIn(agent.target_plist, stored)
+            plist_data = plistlib.loads(stored[agent.target_plist])
+            self.assertTrue(plist_data['RunAtLoad'])
+            mock_activate.assert_not_called()
 
 
 class TestGetDownloadSpeed(unittest.TestCase):

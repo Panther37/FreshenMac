@@ -186,6 +186,92 @@ class TestSoftwareUpdate(unittest.TestCase):
         self.assertIsNone(pattern.search('Downloading: 0.10%'))
         self.assertIsNone(pattern.search('Downloading: 100%'))
 
+    def test_full_installer_fallback_detects_newer_same_major(self):
+        """Verifies empty --list with uptime > 1 day falls back to --list-full-installers and requests reboot."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.6')
+        self.swu.uptime_days = 2.0
+        full_output = (
+            "Finding available software\n"
+            "Software Update found the following full installers:\n"
+            "* Title: macOS 27 Golden Gate, Version: 27.3.1, Size: 17587505KiB, Build: 26C91, Deferred: NO\n"
+            "* Title: macOS Tahoe, Version: 26.8.0, Size: 17958692KiB, Build: 25G999, Deferred: YES\n"
+            "* Title: macOS Tahoe, Version: 26.7.5, Size: 17958692KiB, Build: 25G450, Deferred: NO\n"
+            "* Title: macOS Tahoe, Version: 26.7.4, Size: 17960155KiB, Build: 25G429, Deferred: NO\n"
+            "* Title: macOS Tahoe, Version: 26.6.2, Size: 17953734KiB, Build: 25G83, Deferred: NO\n"
+            "* Title: macOS Sequoia, Version: 15.8.5, Size: 15286452KiB, Build: 24H350, Deferred: NO\n"
+        )
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if '--list' in cmd:
+                return make_cmd(stdout='No new software available.\n')
+            if '--list-full-installers' in cmd:
+                return make_cmd(stdout=full_output)
+            return make_cmd(stdout='')
+
+        with patch(
+            'freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd,
+        ), patch.object(
+            self.swu, 'check_staged_reboot', return_value=0,
+        ), patch.object(
+            self.swu.log, 'print_store',
+        ) as mock_log:
+            self.assertFalse(self.swu.update())
+
+        self.assertEqual(self.swu.summary['available'], ['macOS Tahoe 26.7.5'])
+        self.assertEqual(self.swu.summary['downloaded'], [])
+        self.assertEqual(self.reboot.required, ['macOS update: 26.6 ─▷ 26.7.5'])
+        self.assertTrue(self.swu.needs_rerun_after_reboot)
+        self.assertTrue(
+            any("macOS Tahoe 26.7.5" in c.args[0] and "full installers" in c.args[0] for c in mock_log.call_args_list),
+        )
+
+    def test_full_installer_fallback_ignores_same_or_older_and_major_only(self):
+        """Verifies full-installer fallback ignores current/older versions and major-only upgrades."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.7.5')
+        self.swu.uptime_days = 5.0
+        full_output = (
+            "* Title: macOS 27 Golden Gate, Version: 27.3.1, Size: 17587505KiB, Build: 26C91, Deferred: NO\n"
+            "* Title: macOS Tahoe, Version: 26.7.5, Size: 17958692KiB, Build: 25G450, Deferred: NO\n"
+        )
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            if '--list' in cmd:
+                return make_cmd(stdout='No new software available.\n')
+            if '--list-full-installers' in cmd:
+                return make_cmd(stdout=full_output)
+            return make_cmd(stdout='')
+
+        with patch(
+            'freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd,
+        ), patch.object(
+            self.swu, 'check_staged_reboot', return_value=0,
+        ):
+            self.assertFalse(self.swu.update())
+
+        self.assertEqual(self.reboot.required, [])
+        self.assertEqual(self.swu.summary['available'], [])
+        self.assertFalse(self.swu.needs_rerun_after_reboot)
+
+    def test_full_installer_fallback_skipped_when_uptime_under_one_day(self):
+        """Verifies full-installer fallback does not run when uptime is <= 1 day."""
+        self.swu.dry_run = False
+        self.swu.os_ver['Installed'] = parse_version('26.6')
+        self.swu.uptime_days = 0.5
+        executed_cmds: list[list[str]] = []
+
+        def fake_runcmd(cmd, *args, **kwargs):
+            executed_cmds.append(cmd)
+            return make_cmd(stdout='No new software available.\n')
+
+        with patch('freshenmac.softwareupdate.util.RunCMD', side_effect=fake_runcmd):
+            self.assertFalse(self.swu.update())
+
+        self.assertEqual(executed_cmds, [['softwareupdate', '--list']])
+        self.assertEqual(self.reboot.required, [])
+        self.assertFalse(self.swu.needs_rerun_after_reboot)
+
     def test_get_update_size_mb_from_fixture(self):
         """Verifies get_update_size_mb extracts size in MB from softwareupdate --list output."""
         fixture_path = Path(__file__).resolve().parent / 'fixtures/softwareupdate/__list/20261103-0742/stdout.txt'
